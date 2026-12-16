@@ -40,7 +40,6 @@ function runCommand(cmd, args, { cwd, env, timeoutMs = 5 * 60 * 1000, onLine } =
         cwd,
         env,
         windowsHide: true,
-        shell: process.platform === 'win32' && cmd === 'npm',
       });
     } catch (err) {
       resolve({ code: -1, stdout: '', stderr: err?.message || String(err) });
@@ -94,7 +93,10 @@ async function git(root, args) {
 }
 
 async function npm(root, args, onLine) {
-  const res = await runCommand('npm', args, {
+  const isWin = process.platform === 'win32';
+  const cmd = isWin ? (process.env.ComSpec || 'cmd.exe') : 'npm';
+  const cmdArgs = isWin ? ['/d', '/s', '/c', `npm ${args.join(' ')}`] : args;
+  const res = await runCommand(cmd, cmdArgs, {
     cwd: root,
     env: { ...process.env, NO_COLOR: '1', npm_config_fund: 'false', npm_config_update_notifier: 'false' },
     onLine,

@@ -4,9 +4,8 @@ import WheelPicker from './WheelPicker.jsx';
 import { IconClose, IconAlert, IconClock } from './Icons.jsx';
 import { LABELS } from '../config.js';
 import {
-  addMinutesToTime, buildTimeSchedule, formatDuration, formatMinutes,
-  formatTimeFromMinutes, getExamStatus, isValidSchedule, scheduleDurationMinutes,
-  splitMinutes, wrapDuration,
+  addMinutesToTime, buildTimeSchedule, formatMinutes, getExamStatus,
+  isValidSchedule, scheduleDurationMinutes, splitMinutes, wrapDuration,
 } from '../utils/time.js';
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
@@ -165,6 +164,15 @@ export default function TimeSettingsModal({ open, onClose, schedule, presets, on
             <WheelPicker items={HOURS} selected={sH} onSelect={(v) => handleStartChange('h', v)} label="ЧАС" ariaLabel="Часы начала" />
             <WheelPicker items={MINUTES} selected={sM} onSelect={(v) => handleStartChange('m', v)} label="МИН" ariaLabel="Минуты начала" />
           </div>
+          <button
+            type="button"
+            className="btn time-now-btn"
+            onClick={setStartNow}
+            title="Установить начало экзамена на текущее время"
+          >
+            <IconClock size={14} />
+            Сейчас
+          </button>
         </div>
         <div className="time-divider" aria-hidden="true" />
         <div className="time-group">
@@ -180,23 +188,7 @@ export default function TimeSettingsModal({ open, onClose, schedule, presets, on
         <div className="duration-summary">
           <span className="field-label">Длительность</span>
           <strong className="duration-value">{durMin > 0 ? formatMinutes(durMin) : '—'}</strong>
-          {candidate && (
-            <p className="duration-hint">
-              {formatTimeFromMinutes(candidate.startMinutes)} — {formatTimeFromMinutes(candidate.endMinutes)}
-              {candidate.endMinutes < candidate.startMinutes ? ' (на следующий день)' : ''}
-              {' · '}{formatDuration(durMin * 60 * 1000)}
-            </p>
-          )}
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={setStartNow}
-          title="Установить начало экзамена на текущее время"
-        >
-          <IconClock size={16} />
-          Начать сейчас
-        </button>
       </div>
 
       {status === 'finished' && !error && (

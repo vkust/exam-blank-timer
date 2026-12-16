@@ -1374,24 +1374,47 @@ button:disabled {
   opacity: 1;
 }
 
+.time-now-btn {
+  width: 100%;
+  height: 34px;
+  margin-top: 10px;
+  padding: 0 10px;
+  gap: 5px;
+  border-color: var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--blue);
+  font-size: 11px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.time-now-btn:hover:not(:disabled) {
+  border-color: var(--blue-100);
+  background: var(--blue-50);
+  color: var(--blue-700);
+}
+
+.time-now-btn svg {
+  flex-shrink: 0;
+}
+
 .time-extra {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
+  justify-content: center;
+  margin-top: 14px;
 }
 
 .duration-summary {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
   min-width: 0;
+  text-align: center;
 }
 
 .duration-summary .field-label {
-  margin-bottom: 4px;
+  margin-bottom: 0;
 }
 
 .duration-value {
@@ -1399,13 +1422,6 @@ button:disabled {
   font-weight: 800;
   line-height: 1.2;
   color: var(--text);
-}
-
-.duration-hint {
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--muted);
 }
 
 .form-note {
@@ -3583,16 +3599,6 @@ button:disabled {
 
   .time-wheels {
     gap: 6px;
-  }
-
-  .time-extra {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-
-  .time-extra .btn {
-    align-self: flex-start;
   }
 
   .admin-logout-label,

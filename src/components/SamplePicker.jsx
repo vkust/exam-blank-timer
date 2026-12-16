@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { IconUpload, IconImage } from './Icons.jsx';
+import { IconUpload } from './Icons.jsx';
 import SampleThumbnail from './SampleThumbnail.jsx';
 import { LABELS } from '../config.js';
 
@@ -19,26 +19,9 @@ function SampleCard({ sample, onSelect }) {
   );
 }
 
-function groupBuiltins(samples) {
-  const groups = [];
-  const map = new Map();
-  for (const sample of samples) {
-    const name = sample.group || 'Образцы';
-    if (!map.has(name)) {
-      const group = { name, items: [] };
-      map.set(name, group);
-      groups.push(group);
-    }
-    map.get(name).items.push(sample);
-  }
-  return groups;
-}
-
-export default function SamplePicker({ builtinSamples, customSamples, onSelect, onUploadClick, onDropFiles }) {
+export default function SamplePicker({ samples, onSelect, onUploadClick, onDropFiles }) {
   const [dragOver, setDragOver] = useState(false);
-  const groups = groupBuiltins(builtinSamples);
-  const hasCustom = customSamples.length > 0;
-  const isEmpty = builtinSamples.length === 0 && !hasCustom;
+  const isEmpty = samples.length === 0;
 
   return (
     <div
@@ -63,33 +46,22 @@ export default function SamplePicker({ builtinSamples, customSamples, onSelect, 
           </p>
         </header>
 
-        {groups.map((group) => (
-          <section className="picker-section" key={group.name} aria-label={group.name}>
-            <h2 className="picker-section-title">{group.name}</h2>
+        <section className="picker-section" aria-label="Бланк">
+          <h2 className="picker-section-title">Бланк</h2>
+          {isEmpty ? (
+            <p className="picker-empty">Бланков пока нет. Загрузите файл с устройства.</p>
+          ) : (
             <div className="sample-grid">
-              {group.items.map((sample) => (
+              {samples.map((sample) => (
                 <SampleCard key={sample.key} sample={sample} onSelect={onSelect} />
               ))}
             </div>
-          </section>
-        ))}
-
-        {hasCustom && (
-          <section className="picker-section" aria-label="Мои файлы">
-            <h2 className="picker-section-title">
-              <IconImage size={16} /> Мои файлы
-            </h2>
-            <div className="sample-grid">
-              {customSamples.map((sample) => (
-                <SampleCard key={sample.key} sample={sample} onSelect={onSelect} />
-              ))}
-            </div>
-          </section>
-        )}
+          )}
+        </section>
 
         <div className="picker-actions">
           <button type="button" className="btn btn-primary btn-lg" onClick={onUploadClick}>
-            <IconUpload size={20} />
+            <IconUpload size={18} />
             {LABELS.UPLOAD_BTN}
           </button>
         </div>

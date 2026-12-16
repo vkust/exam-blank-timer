@@ -758,7 +758,7 @@ button:disabled {
   min-height: 100%;
   display: flex;
   justify-content: center;
-  padding: 28px 20px 40px;
+  padding: 28px 20px 76px;
 }
 
 .picker-inner {
@@ -798,13 +798,27 @@ button:disabled {
 .picker-section-title {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  width: 100%;
   margin: 0;
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.12em;
   text-transform: uppercase;
+  text-align: center;
   color: var(--muted);
+}
+
+.picker-empty {
+  margin: 0;
+  padding: 20px;
+  border: 1px dashed var(--border);
+  border-radius: 18px;
+  background: var(--surface-2);
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
 }
 
 .sample-grid {
@@ -864,6 +878,7 @@ button:disabled {
   display: flex;
   justify-content: center;
   padding-top: 2px;
+  padding-bottom: 8px;
 }
 
 .drop-overlay {
@@ -948,8 +963,15 @@ button:disabled {
 }
 
 .btn-lg {
-  padding: 16px 26px;
-  border-radius: 18px;
+  padding: 11px 20px;
+  gap: 7px;
+  border-radius: 15px;
+  font-size: 11px;
+}
+
+.btn-lg svg {
+  width: 17px;
+  height: 17px;
 }
 
 .input {
@@ -2909,7 +2931,7 @@ button:disabled {
 
 @media (max-width: 640px) {
   .picker {
-    padding: 18px 12px 28px;
+    padding: 18px 12px 56px;
   }
 
   .picker-inner {

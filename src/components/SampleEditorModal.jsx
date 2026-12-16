@@ -198,7 +198,7 @@ export default function SampleEditorModal({ open, sample, onClose, onSave }) {
           <h2 id={titleId} className="modal-title">
             <IconCrop size={18} /> Кадрирование и масштаб
           </h2>
-          <p className="modal-subtitle">Бланк «{sample.label}» — правка общая для всех устройств</p>
+          <p className="modal-subtitle">Бланк «{sample.label}»</p>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть" disabled={saving}>
           <IconClose size={22} />

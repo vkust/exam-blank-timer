@@ -51,7 +51,7 @@ src/
     Stage.jsx                 # показ изображения или PDF (постранично), правка бланка, история штрихов, экспорт PNG
     DrawingCanvas.jsx         # Pointer Events, сглаженные штрихи, курсор-круг, DPR
     Toolbar.jsx               # док просмотра (Рисовать, Кадрировать, Загрузить, Скачать PNG, Убрать) и док рисования
-    SamplePicker.jsx          # экран выбора бланков (разделы «Бланк» и «Мои файлы»), drag&drop
+    SamplePicker.jsx          # экран выбора бланков: один раздел «Бланк» (все образцы), drag&drop
     TimeSettingsModal.jsx     # локальное время экзамена (без даты), пресеты, «Начать сейчас»
     WheelPicker.jsx           # колесо выбора с клавиатурой и защитой от гонок
     AdminPanel.jsx            # вкладки: Образцы / Пресеты экзамена / Экран времени / Обновления
@@ -64,7 +64,8 @@ src/
     pdf.js                    # pdfjs-dist: загрузка PDF, рендер страницы в blob URL, кэш превью первой страницы
     samples.js                # isPdfSample, normalizeBuiltinEdit, isMeaningfulEdit, editOutputSize, createEditedImageUrl
     api.js                    # HTTP-клиент к /api/*, ApiError
-    storage.js                # безопасный localStorage, ключи, кэш состояния, токен
+    storage.js                # безопасный localStorage, ключи, кэш состояния, токен, локальные правки
+    localFiles.js             # IndexedDB (exam-local-db/files) для локально загруженных файлов обычного пользователя
     image.js                  # processUploadFile: проверка/сжатие изображений и проверка PDF (%PDF-)
   hooks/
     useEditedImageSrc.js      # hook: применяет правку встроенного бланка и возвращает blob URL
@@ -92,7 +93,9 @@ tests/time.test.mjs
 - `exam.v3.selectedSample` — выбранный бланк (`builtin:<id>` или `custom:<id>`);
 - `exam.v3.strokes.<ключ>` — черновик рисунка (нормализованные координаты [0..1] и толщина как доля ширины);
 - `exam.v4.stateCache` — кэш последнего глобального состояния для офлайна;
-- `exam.v4.adminToken` — `{ token, expiresAt }`.
+- `exam.v4.adminToken` — `{ token, expiresAt }`;
+- `exam.v4.localEdits` — локальные правки кадр/масштаб обычного пользователя: `{ [sampleId]: edit | null }` (`null` — явно сбросить/скрыть глобальную правку в этом браузере);
+- локально загруженные файлы обычного пользователя — IndexedDB `exam-local-db` (store `files`, записи `{ id, label, blob, mime, width, height, createdAt }`), ключи выбранного образца — `local:<id>`.
 
 Требования продукта: **глобально синхронизируются бланки, пресеты и настройки экрана времени; время экзамена у каждого устройства своё**. Не добавляйте расписание обратно на сервер. Настройки экрана времени (`timeBoard`) — глобальные (админка → «Экран времени»), а факт автооткрытия — локальный для каждого устройства.
 
@@ -139,18 +142,21 @@ tests/time.test.mjs
 
 ## Экран выбора и админка образцов
 
-- В `src/config.js` все встроенные `BUILTIN_SAMPLES` имеют `group: 'Бланк'` — `SamplePicker.jsx` группирует по `group`, поэтому встроенные образцы выводятся одним разделом «Бланк»; загруженные файлы — отдельным разделом «Мои файлы».
-- В `AdminPanel.jsx` вкладка «Образцы» показывает «Мои файлы» и «Встроенные бланки»; у обоих типов строк одинаковые действия: поле названия (`admin-name-input`), кнопка с `IconCrop` (редактирование кадра/масштаба), кнопка с `IconTrash` (удаление). У встроенных: `onRenameBuiltin` → `PATCH /api/admin/builtin-samples/:id`, удаление → подтверждение → `onToggleBuiltin(id, false)` (добавляет в `hiddenBuiltins`). Удалённые встроенные отображаются в отдельном разделе «Скрытые бланки» с кнопкой «Вернуть» (`onToggleBuiltin(id, true)`). У загруженных: `onRenameCustom` → `PATCH /api/admin/samples/:id`, удаление → `DELETE /api/admin/samples/:id`.
+- В `src/config.js` все встроенные `BUILTIN_SAMPLES` имеют `group: 'Бланк'`. `SamplePicker.jsx` принимает единый проп `samples` и выводит **один раздел «Бланк»** (без «Мои файлы»): в `App.jsx` туда передаётся `pickerSamples = [...visibleBuiltins, ...customSamples, ...localResolved]`. Заголовок `.picker-section-title` центрирован (`justify-content:center; text-align:center; width:100%`).
+- Кнопка «Загрузить файл с устройства» (`.btn.btn-primary.btn-lg` внутри `.picker-actions`): компактная (`padding: 11px 20px`, `font-size: 11px`, `border-radius: 15px`, высота ~41px) и с увеличенным нижним отступом (`.picker` padding-bottom 76px на десктопе, 56px на мобильных + `.picker-actions` padding-bottom 8px) — не прилегает к нижней границе экрана.
+- В `AdminPanel.jsx` вкладка «Образцы» показывает «Мои файлы» (глобальные файлы с сервера) и «Встроенные бланки»; у обоих типов строк одинаковые действия: поле названия (`admin-name-input`), кнопка с `IconCrop` (редактирование кадра/масштаба), кнопка с `IconTrash` (удаление). У встроенных: `onRenameBuiltin` → `PATCH /api/admin/builtin-samples/:id`, удаление → подтверждение → `onToggleBuiltin(id, false)` (добавляет в `hiddenBuiltins`). Удалённые встроенные отображаются в отдельном разделе «Скрытые бланки» с кнопкой «Вернуть» (`onToggleBuiltin(id, true)`). У загруженных: `onRenameCustom` → `PATCH /api/admin/samples/:id`, удаление → `DELETE /api/admin/samples/:id`.
 - Кнопка удаления встроенного не удаляет файл из `public/samples` — она лишь скрывает бланк глобально (безопасно для обновлений из релизов).
-- Загрузка файла через админку (`onUploadFiles` в `App.jsx`) вызывается с `{ select: true, fromAdmin: true }`: после успешной загрузки `uploadFilesWithToken` выбирает последний загруженный образец и автоматически закрывает админку (`setAdminOpen(false)`), так что новый файл сразу открывается на основном экране.
-- В доке просмотра (`Toolbar.jsx`) есть кнопка «Кадрировать» (`onEditSample`), открывающая редактор для текущего выбранного бланка. `App.jsx` (`handleOpenSampleEditor`) при наличии действующего токена открывает `SampleEditorModal` сразу, иначе кладёт `{ type: 'edit-sample', sample }` в `pendingRef` и показывает окно входа; после успешного входа редактор открывается автоматически.
+- **Загрузка из админки** (`onUploadFiles` с `{ select: true, fromAdmin: true }`): всегда глобальная (сервер), требует действующей админ-сессии (если её нет — окно входа с `pendingRef = { type: 'upload', files, select, fromAdmin: true }`). После успешной загрузки `uploadFilesWithToken` выбирает последний загруженный образец и автоматически закрывает админку (`setAdminOpen(false)`).
+- **Загрузка с основной страницы** (`requestUploadFiles(files, { select: true, fromAdmin: false })`): если `hasAdminSession` (есть действующий `adminToken`) — глобально через `uploadFilesWithToken`; если нет — **локально** через `uploadFilesLocal` (без запроса пароля): `processUploadFile` → запись blob в IndexedDB (`idbPutLocalFile`) → объект добавлется в `localSamples`, выбирается ключ `local:<id>`, тост «загружен локально — доступен только в этом браузере». На сервер ничего не уходит. При перезагрузке локальные файлы подгружаются из IndexedDB (эффект в `App.jsx`, состояние `localFilesLoaded`; до его завершения `selectedKey` с `local:`/`custom:` не сбрасывается).
+- В доке просмотра (`Toolbar.jsx`) есть кнопка «Кадрировать» (`onEditSample`), открывающая редактор для текущего выбранного бланка. `App.jsx` (`handleOpenSampleEditor`) **всегда** открывает `SampleEditorModal` сразу, без запроса пароля.
 
 ## Редактирование бланков (кадр и масштаб)
 
-- Правка неразрушающая, хранится глобально: для встроенных — `state.builtinEdits[id]`, для загруженных — `state.customEdits[id]`; формат `{ crop: { x, y, width, height } (доли 0..1), scale (0.25..4) }`. Полный кадр + scale=1 считается отсутствием правки (`isMeaningfulEdit` → сохраняется `null`). Клиент `normalizeClientState` в `App.jsx` прикрепляет правку к объекту образца (`sample.edit`) в `builtinAll` и `customSamples`.
+- Правка неразрушающая. Глобально (администратор): для встроенных — `state.builtinEdits[id]`, для загруженных — `state.customEdits[id]`. Локально (обычный пользователь, без админ-сессии, а также всегда для файлов `type === 'local'`): `localStorage.exam.v4.localEdits[id] = edit | null`. Формат `{ crop: { x, y, width, height } (доли 0..1), scale (0.25..4) }`. Полный кадр + scale=1 считается отсутствием правки (`isMeaningfulEdit` → сохраняется `null`).
+- Приоритет правок в `App.jsx`: `effectiveEditFor(id, globalEdit)` — если `hasAdminSession`, показывается глобальная правка; иначе локальная из `localEdits` (если ключ есть, включая `null`), иначе глобальная. Для локальных файлов всегда используется `localEdits`. При глобальном сохранении админом локальный override этого id удаляется. `handleSaveSampleEdit(sample, edit)`: при `sample.type === 'local' || !hasAdminSession` пишет в `localEdits` (тост «сохранено локально (только в этом браузере)»), иначе вызывает `PUT /api/admin/sample-edits/:id`.
 - Применение: `createEditedImageUrl(src, edit)` (`src/utils/samples.js`) рисует вырезанную область на canvas с учётом `scale` (ограничение 24 Мп) и возвращает JPEG blob URL. `Stage.jsx` использует его для загрузки изображения; для PDF — `renderPdfPageToBlobUrl(doc, page, edit)`; `SampleThumbnail.jsx` + `hooks/useEditedImageSrc.js` — для превью в списках (включая PDF: базовая миниатюра + `useEditedImageSrc`). Экспорт PNG и черновики штрихов работают уже с отредактированным изображением.
-- UI: `SampleEditorModal.jsx` (рендерится в `App.jsx` по состоянию `editingSample`, открывается из админки или с основной страницы): интерактивная рамка кропа (перетаскивание центра и 4 углов внутри рамки, `overflow:hidden` у `.crop-stage`, `touch-action:none`), числовые поля X/Y/Ширина/Высота в %, масштаб 50–200% (range), расчёт итогового размера, кнопки «Весь бланк», «Сбросить всё», «Отмена», «Сохранить». Для PDF предпросмотром служит первая страница (`renderPdfFirstPagePreview`), правка применяется ко всем страницам; подпись в модалке — «Бланк «…» — правка общая для всех устройств».
-- Сохранение — `PUT /api/admin/sample-edits/:id` (`onSave(payload)` в модалке → `handleSaveSampleEdit` в `App.jsx`); после ответа сервер рассылает SSE `state`, и правка сразу применяется на всех устройствах. В строке админки при наличии правки выводится пометка «изменены кадр/масштаб».
+- UI: `SampleEditorModal.jsx` (рендерится в `App.jsx` по состоянию `editingSample`, открывается из админки или с основной страницы): интерактивная рамка кропа (перетаскивание центра и 4 углов внутри рамки, `overflow:hidden` у `.crop-stage`, `touch-action:none`), числовые поля X/Y/Ширина/Высота в %, масштаб 50–200% (range), расчёт итогового размера, кнопки «Весь бланк», «Сбросить всё», «Отмена», «Сохранить». Для PDF предпросмотром служит первая страница (`renderPdfFirstPagePreview`), правка применяется ко всем страницам; подзаголовок в модалке — «Бланк «…»».
+- Глобальное сохранение (администратор) — `PUT /api/admin/sample-edits/:id` (`onSave(payload)` в модалке → `handleSaveSampleEdit` в `App.jsx`); после ответа сервер рассылает SSE `state`, и правка сразу применяется на всех устройствах. В строке админки при наличии правки выводится пометка «изменены кадр/масштаб». Локальное сохранение (обычный пользователь) — только `setLocalEdits` + `localStorage`, без запросов к серверу.
 - Важно: при вводе X/Y раньше ширины/высоты значения ограничиваются текущим размером кадра (clamp `0..1-width`), поэтому поля задают кадр последовательно; перетаскивание углов уменьшает кадр, после чего рамку можно двигать.
 
 ## Система обновлений (по релизам GitHub)
@@ -193,6 +199,7 @@ tests/time.test.mjs
 10. **Документация:** изменения API, хранилищ, команд, релизов или процесса обновления отражайте в `README.md` и `AGENTS.md`. Других файлов инструкций для агентов не создавать.
 11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`.
 12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits`/`customEdits` обязательна; встроенные и загруженные бланки в админке должны оставаться с одинаковым набором действий (название, кадр/масштаб, удаление); не переименовывать `SampleEditorModal.jsx` обратно в `BuiltinEditorModal.jsx`.
+13. **Локальный режим обычного пользователя:** кнопки «Загрузить файл с устройства» и «Кадрировать» на основной странице не должны требовать вход в админ-панель — без админ-сессии они работают только локально (IndexedDB + `exam.v4.localEdits`) и не обращаются к серверным эндпоинтам; не возвращать раздел «Мои файлы» на экран выбора (`SamplePicker` — один раздел «Бланк»).
 
 ## Типовые задачи
 

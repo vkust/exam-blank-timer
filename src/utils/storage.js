@@ -12,6 +12,7 @@ export const STORAGE = {
   STATE_CACHE: 'exam.v4.stateCache',
   ADMIN_TOKEN: 'exam.v4.adminToken',
   TIME_BOARD_AUTO: 'exam.v4.timeBoardAuto',
+  LOCAL_EDITS: 'exam.v4.localEdits',
 };
 
 // Ключи старых версий, которые больше не используются.

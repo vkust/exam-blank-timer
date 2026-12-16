@@ -14,7 +14,8 @@ import {
   BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
 } from './config.js';
 import {
-  STORAGE, safeGet, safeSet, safeRemove, loadCachedState, saveCachedState,
+  STORAGE, safeGet, safeSet, safeRemove, loadJSON, saveJSON, uid,
+  loadCachedState, saveCachedState,
   loadAdminToken, saveAdminToken, clearAdminToken,
   removeStrokes, clearLocalExamData, clearLegacyKeys,
   loadLocalSchedule, saveLocalSchedule,
@@ -22,6 +23,9 @@ import {
 import { api, ApiError } from './utils/api.js';
 import { processUploadFile } from './utils/image.js';
 import { normalizeBuiltinEdit } from './utils/samples.js';
+import {
+  idbGetAllLocalFiles, idbPutLocalFile,
+} from './utils/localFiles.js';
 import {
   getExamOccurrence, getExamStatus, isValidSchedule, shouldAutoOpenTimeBoard, timeBoardAutoKey,
 } from './utils/time.js';
@@ -139,6 +143,22 @@ function labelFromFileName(name) {
     .trim() || 'Бланк';
 }
 
+function loadLocalEditsInitial() {
+  const raw = loadJSON(STORAGE.LOCAL_EDITS, null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (typeof id !== 'string' || !id) continue;
+    if (value === null) {
+      out[id] = null;
+      continue;
+    }
+    const clean = normalizeBuiltinEdit(value);
+    if (clean) out[id] = clean;
+  }
+  return out;
+}
+
 export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [globalState, setGlobalState] = useState(() => normalizeClientState(loadCachedState()));
@@ -152,6 +172,11 @@ export default function App() {
       : null;
   });
   const [selectedKey, setSelectedKey] = useState(() => safeGet(SELECTED_KEY) || null);
+
+  const [localSamples, setLocalSamples] = useState([]);
+  const [localFilesLoaded, setLocalFilesLoaded] = useState(false);
+  const [localFilesBroken, setLocalFilesBroken] = useState(false);
+  const [localEdits, setLocalEdits] = useState(loadLocalEditsInitial);
 
   const [uploading, setUploading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -169,6 +194,8 @@ export default function App() {
   const toastTimerRef = useRef(null);
   const uploadingRef = useRef(false);
   const pendingRef = useRef(null);
+  const localSamplesRef = useRef(localSamples);
+  localSamplesRef.current = localSamples;
 
   const fullscreenSupported = useMemo(
     () => typeof document !== 'undefined'
@@ -283,7 +310,53 @@ export default function App() {
     saveLocalSchedule(schedule);
   }, [schedule]);
 
+  // --- Локальные файлы обычного пользователя (IndexedDB, только этот браузер) ---
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const records = await idbGetAllLocalFiles();
+        if (cancelled) return;
+        const items = records
+          .filter((r) => r && r.id && r.blob)
+          .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+          .map((r) => ({
+            id: r.id,
+            label: r.label || 'Мой бланк',
+            blob: r.blob,
+            url: URL.createObjectURL(r.blob),
+            mime: r.mime || 'image/jpeg',
+            width: r.width || 0,
+            height: r.height || 0,
+            size: r.blob.size || 0,
+            createdAt: r.createdAt || 0,
+          }));
+        setLocalSamples(items);
+      } catch {
+        if (!cancelled) setLocalFilesBroken(true);
+      } finally {
+        if (!cancelled) setLocalFilesLoaded(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => () => {
+    localSamplesRef.current.forEach((s) => {
+      try { URL.revokeObjectURL(s.url); } catch { /* ignore */ }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (Object.keys(localEdits).length === 0) {
+      safeRemove(STORAGE.LOCAL_EDITS);
+    } else if (!saveJSON(STORAGE.LOCAL_EDITS, localEdits)) {
+      notify('Не удалось сохранить локальные правки бланков', 'error');
+    }
+  }, [localEdits, notify]);
+
   // --- Производные данные ---
+  const hasAdminSession = Boolean(adminToken && adminToken.expiresAt > Date.now());
   const presets = globalState.presets;
   const timeBoard = globalState.timeBoard;
   const hiddenIds = globalState.hiddenBuiltins;
@@ -291,6 +364,11 @@ export default function App() {
 
   const builtinEdits = globalState.builtinEdits;
   const builtinLabels = globalState.builtinLabels;
+  const effectiveEditFor = useCallback((id, globalEdit) => {
+    if (hasAdminSession) return globalEdit || null;
+    if (Object.prototype.hasOwnProperty.call(localEdits, id)) return localEdits[id];
+    return globalEdit || null;
+  }, [hasAdminSession, localEdits]);
   const builtinAll = useMemo(
     () => BUILTIN_SAMPLES.map((s) => ({
       ...s,
@@ -298,9 +376,9 @@ export default function App() {
       key: `builtin:${s.id}`,
       src: s.file,
       type: 'builtin',
-      edit: builtinEdits?.[s.id] || null,
+      edit: effectiveEditFor(s.id, builtinEdits?.[s.id] || null),
     })),
-    [builtinEdits, builtinLabels],
+    [builtinEdits, builtinLabels, effectiveEditFor],
   );
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const visibleBuiltins = useMemo(
@@ -313,29 +391,51 @@ export default function App() {
       id: c.id,
       type: 'custom',
       label: c.label,
-      group: 'Мои файлы',
+      group: 'Бланк',
       src: c.url,
       mime: c.mime,
       size: c.size,
       width: c.width,
       height: c.height,
-      edit: c.edit || null,
+      edit: effectiveEditFor(c.id, c.edit || null),
     })),
-    [globalCustomSamples],
+    [globalCustomSamples, effectiveEditFor],
+  );
+  const localResolved = useMemo(
+    () => localSamples.map((c) => ({
+      key: `local:${c.id}`,
+      id: c.id,
+      type: 'local',
+      label: c.label,
+      group: 'Бланк',
+      src: c.url,
+      mime: c.mime,
+      size: c.size,
+      width: c.width,
+      height: c.height,
+      edit: Object.prototype.hasOwnProperty.call(localEdits, c.id) ? localEdits[c.id] : null,
+    })),
+    [localSamples, localEdits],
+  );
+  const pickerSamples = useMemo(
+    () => [...visibleBuiltins, ...customSamples, ...localResolved],
+    [visibleBuiltins, customSamples, localResolved],
   );
   const selectedSample = useMemo(() => {
     if (!selectedKey) return null;
     const custom = customSamples.find((s) => s.key === selectedKey);
     if (custom) return custom;
+    const local = localResolved.find((s) => s.key === selectedKey);
+    if (local) return local;
     const builtin = builtinAll.find((s) => s.key === selectedKey);
     if (builtin && !hiddenSet.has(builtin.id)) return builtin;
     return null;
-  }, [selectedKey, customSamples, builtinAll, hiddenSet]);
+  }, [selectedKey, customSamples, localResolved, builtinAll, hiddenSet]);
 
   useEffect(() => {
-    if (!stateLoaded) return;
+    if (!stateLoaded || !localFilesLoaded) return;
     if (selectedKey && !selectedSample) setSelectedKey(null);
-  }, [stateLoaded, selectedKey, selectedSample]);
+  }, [stateLoaded, localFilesLoaded, selectedKey, selectedSample]);
 
   const examStatus = useMemo(() => getExamStatus(schedule, now), [schedule, now]);
   const occurrence = useMemo(() => getExamOccurrence(schedule, now), [schedule, now]);
@@ -416,16 +516,90 @@ export default function App() {
     }
   }, [adminToken, applyServerState, getTokenOrThrow, handleAuthError, notify]);
 
+  // Загрузка обычного пользователя: файл остаётся только в этом браузере (IndexedDB).
+  const uploadFilesLocal = useCallback(async (files, { select = true } = {}) => {
+    if (!files || files.length === 0 || uploadingRef.current) return;
+    uploadingRef.current = true;
+    setUploading(true);
+    let added = 0;
+    let lastLabel = '';
+    const errors = [];
+    let failedPersist = false;
+
+    for (const file of files) {
+      try {
+        const processed = await processUploadFile(file);
+        const id = uid('local');
+        const label = labelFromFileName(file.name);
+        const createdAt = Date.now();
+        const record = {
+          id, label, blob: processed.blob, createdAt,
+          width: processed.width, height: processed.height, mime: processed.mime,
+        };
+        try {
+          await idbPutLocalFile(record);
+        } catch {
+          failedPersist = true;
+          setLocalFilesBroken(true);
+        }
+        const url = URL.createObjectURL(processed.blob);
+        const item = {
+          id,
+          label,
+          blob: processed.blob,
+          url,
+          mime: processed.mime || 'image/jpeg',
+          width: processed.width || 0,
+          height: processed.height || 0,
+          size: processed.blob.size || 0,
+          createdAt,
+        };
+        setLocalSamples((prev) => [...prev, item]);
+        if (select) setSelectedKey(`local:${id}`);
+        lastLabel = label;
+        added += 1;
+      } catch (err) {
+        errors.push(err?.message || `Не удалось загрузить «${file.name}»`);
+      }
+    }
+
+    uploadingRef.current = false;
+    setUploading(false);
+    if (added > 0) {
+      notify(
+        added === 1
+          ? `Файл «${lastLabel}» загружен локально — доступен только в этом браузере`
+          : `Загружено локально файлов: ${added} (только в этом браузере)`,
+        'success',
+      );
+    }
+    if (errors.length > 0) {
+      notify(errors[0] + (errors.length > 1 ? ` (и ещё ошибок: ${errors.length - 1})` : ''), 'error');
+    } else if (failedPersist) {
+      notify('Браузер не дал сохранить локальный файл — после перезагрузки он исчезнет', 'error');
+    }
+  }, [notify]);
+
   const requestUploadFiles = useCallback((files, { select = true, fromAdmin = false } = {}) => {
     if (!files || files.length === 0) return;
-    if (adminToken && adminToken.expiresAt > Date.now()) {
-      uploadFilesWithToken(files, { select, fromAdmin });
+    if (fromAdmin) {
+      // Загрузка из админ-панели всегда общая (на сервер) и требует пароль администратора.
+      if (hasAdminSession) {
+        uploadFilesWithToken(files, { select, fromAdmin: true });
+        return;
+      }
+      pendingRef.current = { type: 'upload', files, select, fromAdmin: true };
+      setLoginNotice('Для загрузки файлов в общую библиотеку нужен пароль администратора');
+      setLoginOpen(true);
       return;
     }
-    pendingRef.current = { type: 'upload', files, select, fromAdmin };
-    setLoginNotice('Для загрузки файлов нужен пароль администратора');
-    setLoginOpen(true);
-  }, [adminToken, uploadFilesWithToken]);
+    // Основная страница: администратор загружает глобально, обычный пользователь — локально.
+    if (hasAdminSession) {
+      uploadFilesWithToken(files, { select, fromAdmin: false });
+      return;
+    }
+    uploadFilesLocal(files, { select });
+  }, [hasAdminSession, uploadFilesWithToken, uploadFilesLocal]);
 
   const handleOpenAdmin = useCallback(() => {
     if (adminToken && adminToken.expiresAt > Date.now()) {
@@ -450,8 +624,6 @@ export default function App() {
     pendingRef.current = null;
     if (pending?.type === 'upload') {
       uploadFilesWithToken(pending.files, { select: pending.select, fromAdmin: pending.fromAdmin }, tokenObj.token);
-    } else if (pending?.type === 'edit-sample') {
-      setEditingSample(pending.sample);
     } else {
       setAdminOpen(true);
     }
@@ -503,27 +675,39 @@ export default function App() {
 
   const handleOpenSampleEditor = useCallback((sample) => {
     if (!sample) return;
-    if (adminToken && adminToken.expiresAt > Date.now()) {
-      setEditingSample(sample);
-    } else {
-      pendingRef.current = { type: 'edit-sample', sample };
-      setLoginNotice('Для редактирования бланка нужен пароль администратора');
-      setLoginOpen(true);
-    }
-  }, [adminToken]);
+    setEditingSample(sample);
+  }, []);
 
   const handleSaveSampleEdit = useCallback(async (sample, edit) => {
     if (!sample) return;
+    // Обычный пользователь (или локальный файл) сохраняет кадр/масштаб только в этом браузере.
+    const localMode = sample.type === 'local' || !hasAdminSession;
+    if (localMode) {
+      setLocalEdits((prev) => ({ ...prev, [sample.id]: edit }));
+      notify(
+        edit
+          ? 'Параметры бланка сохранены локально (только в этом браузере)'
+          : 'Правки бланка сброшены локально',
+        'success',
+      );
+      return;
+    }
     try {
       const token = getTokenOrThrow();
       const next = await api.saveSampleEdit(sample.id, edit, token);
       applyServerState(next);
+      setLocalEdits((prev) => {
+        if (!Object.prototype.hasOwnProperty.call(prev, sample.id)) return prev;
+        const nextLocal = { ...prev };
+        delete nextLocal[sample.id];
+        return nextLocal;
+      });
       notify(edit ? 'Параметры бланка сохранены' : 'Правки бланка сброшены', 'success');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) handleAuthError(err);
       throw err;
     }
-  }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
+  }, [hasAdminSession, getTokenOrThrow, applyServerState, handleAuthError, notify]);
 
   const handleRenameBuiltin = useCallback(async (id, label) => {
     try {
@@ -650,7 +834,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [settingsOpen, adminOpen, loginOpen, confirmState, fullscreenSupported, toggleFullscreen, bigBoardOpen]);
 
-  const waitingForState = !stateLoaded && selectedKey && selectedKey.startsWith('custom:');
+  const waitingForState = (!stateLoaded || !localFilesLoaded) && selectedKey
+    && (selectedKey.startsWith('custom:') || selectedKey.startsWith('local:'));
 
   return (
     <div className="app">
@@ -699,8 +884,7 @@ export default function App() {
           />
         ) : (
           <SamplePicker
-            builtinSamples={visibleBuiltins}
-            customSamples={customSamples}
+            samples={pickerSamples}
             onSelect={selectSample}
             onUploadClick={() => fileInputRef.current?.click()}
             onDropFiles={(files) => requestUploadFiles(files, { select: true })}

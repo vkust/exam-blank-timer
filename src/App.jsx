@@ -5,6 +5,7 @@ import Sidebar from './components/Sidebar.jsx';
 import Stage from './components/Stage.jsx';
 import SamplePicker from './components/SamplePicker.jsx';
 import TimeSettingsModal from './components/TimeSettingsModal.jsx';
+import ComputerNameModal from './components/ComputerNameModal.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
 import AdminLoginModal from './components/AdminLoginModal.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
@@ -23,6 +24,7 @@ import {
 import { api, ApiError } from './utils/api.js';
 import { processUploadFile } from './utils/image.js';
 import { normalizeBuiltinEdit } from './utils/samples.js';
+import { defaultComputerName, normalizeComputerName } from './utils/clientName.js';
 import {
   idbGetAllLocalFiles, idbPutLocalFile,
 } from './utils/localFiles.js';
@@ -197,6 +199,12 @@ export default function App() {
     }
     return id;
   });
+  const [customComputerName, setCustomComputerName] = useState(
+    () => normalizeComputerName(safeGet(STORAGE.CLIENT_NAME) || ''),
+  );
+  const [computerNameOpen, setComputerNameOpen] = useState(false);
+  const defaultName = defaultComputerName(clientId);
+  const computerName = customComputerName || defaultName;
 
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -448,11 +456,12 @@ export default function App() {
 
   const examStatus = useMemo(() => getExamStatus(schedule, now), [schedule, now]);
   const occurrence = useMemo(() => getExamOccurrence(schedule, now), [schedule, now]);
-  const autoHideDisabled = settingsOpen || adminOpen || loginOpen || Boolean(confirmState);
+  const autoHideDisabled = settingsOpen || adminOpen || loginOpen || computerNameOpen || Boolean(confirmState);
 
   // --- Отправка состояния на сервер для страницы мониторинга (только для админа) ---
   heartbeatRef.current = {
     clientId,
+    name: computerName,
     schedule,
     selected: selectedSample
       ? { key: selectedSample.key, label: selectedSample.label, type: selectedSample.type }
@@ -481,11 +490,11 @@ export default function App() {
   useEffect(() => {
     const t = window.setTimeout(sendHeartbeat, 120);
     return () => window.clearTimeout(t);
-  }, [schedule, selectedSample?.key, selectedSample?.label, selectedSample?.type, sendHeartbeat]);
+  }, [computerName, schedule, selectedSample?.key, selectedSample?.label, selectedSample?.type, sendHeartbeat]);
 
   // --- Автооткрытие большого экрана времени через delayMinutes после начала экзамена ---
   useEffect(() => {
-    if (bigBoardOpen || settingsOpen || adminOpen || loginOpen || confirmState) return;
+    if (bigBoardOpen || settingsOpen || adminOpen || loginOpen || computerNameOpen || confirmState) return;
     const alreadyKey = safeGet(STORAGE.TIME_BOARD_AUTO);
     const decision = shouldAutoOpenTimeBoard({
       schedule, now, settings: timeBoard, alreadyOpenedKey: alreadyKey,
@@ -494,7 +503,7 @@ export default function App() {
       safeSet(STORAGE.TIME_BOARD_AUTO, decision.key);
       setBigBoardOpen(true);
     }
-  }, [bigBoardOpen, settingsOpen, adminOpen, loginOpen, confirmState, schedule, now, timeBoard]);
+  }, [bigBoardOpen, settingsOpen, adminOpen, loginOpen, computerNameOpen, confirmState, schedule, now, timeBoard]);
 
   // Если экран открыт (вручную или автоматически) и порог уже наступил,
   // помечаем сессию, чтобы после закрытия не открыть его повторно.
@@ -836,6 +845,18 @@ export default function App() {
     notify('Таймер, выбранный бланк и рисунки на этом устройстве очищены', 'info');
   }, [notify]);
 
+  const handleSaveComputerName = useCallback((value) => {
+    const normalized = normalizeComputerName(value);
+    setCustomComputerName(normalized);
+    if (normalized) safeSet(STORAGE.CLIENT_NAME, normalized);
+    else safeRemove(STORAGE.CLIENT_NAME);
+    setComputerNameOpen(false);
+    notify(
+      normalized ? 'Имя компьютера сохранено' : `Установлено имя по умолчанию: ${defaultName}`,
+      'info',
+    );
+  }, [defaultName, notify]);
+
   const toggleFullscreen = useCallback(async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -854,7 +875,7 @@ export default function App() {
   // Горячая клавиша F — полноэкранный режим (когда не открыты окна и не идёт ввод текста).
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.defaultPrevented || settingsOpen || adminOpen || loginOpen || confirmState) return;
+      if (event.defaultPrevented || settingsOpen || adminOpen || loginOpen || computerNameOpen || confirmState) return;
       const t = event.target;
       const editable = t && (
         t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
@@ -874,7 +895,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, adminOpen, loginOpen, confirmState, fullscreenSupported, toggleFullscreen, bigBoardOpen]);
+  }, [settingsOpen, adminOpen, loginOpen, computerNameOpen, confirmState, fullscreenSupported, toggleFullscreen, bigBoardOpen]);
 
   const waitingForState = (!stateLoaded || !localFilesLoaded) && selectedKey
     && (selectedKey.startsWith('custom:') || selectedKey.startsWith('local:'));
@@ -885,6 +906,8 @@ export default function App() {
         now={now}
         schedule={schedule}
         examStatus={examStatus}
+        computerName={computerName}
+        onOpenComputerName={() => setComputerNameOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onReset={() => askConfirm({
           title: 'Сбросить таймер и рисунки?',
@@ -955,6 +978,14 @@ export default function App() {
         schedule={schedule}
         presets={presets}
         onSave={handleSaveSchedule}
+      />
+
+      <ComputerNameModal
+        open={computerNameOpen}
+        value={customComputerName}
+        defaultName={defaultName}
+        onClose={() => setComputerNameOpen(false)}
+        onSave={handleSaveComputerName}
       />
 
       <AdminLoginModal

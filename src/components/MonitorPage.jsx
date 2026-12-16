@@ -181,7 +181,7 @@ export default function MonitorPage() {
           <div>
             <h1>Мониторинг компьютеров</h1>
             <p>
-              Выбранные бланки и таймеры других компьютеров. Данные обновляются автоматически
+              Имена компьютеров, выбранные бланки и таймеры. Данные обновляются автоматически
               {fetchedAt ? ` · обновлено в ${formatUpdated(fetchedAt)}` : ''}.
             </p>
           </div>
@@ -246,8 +246,16 @@ export default function MonitorPage() {
                   <div className="monitor-device-wrap">
                     <span className={`monitor-online-dot${client.online ? ' is-on' : ''}`} aria-hidden="true" />
                     <div className="monitor-device-text">
-                      <strong className="monitor-device">{client.device || 'Компьютер'}</strong>
-                      <span className="monitor-ip mono">{client.ip || '—'}</span>
+                      <strong className="monitor-computer-name" title={client.name || 'Компьютер'}>
+                        {client.name || 'Компьютер'}
+                      </strong>
+                      <span className="monitor-device-meta">
+                        <span className="monitor-browser" title="Браузер и операционная система">
+                          {client.device || 'Браузер'}
+                        </span>
+                        {client.ip && <span className="monitor-meta-sep" aria-hidden="true">·</span>}
+                        <span className="monitor-ip mono">{client.ip || '—'}</span>
+                      </span>
                     </div>
                   </div>
                   <span className={`monitor-presence${client.online ? ' is-on' : ''}`}>
@@ -299,7 +307,8 @@ export default function MonitorPage() {
 
       <p className="monitor-footer-note">
         Компьютеры отправляют данные каждые 5 секунд; компьютер считается офлайн, если данных нет
-        дольше 15 секунд. Таймеры и выбранные бланки хранятся локально на каждом компьютере.
+        дольше 15 секунд. Имя компьютера можно изменить в приложении на самом компьютере — нажмите
+        на название под часами. Таймеры и выбранные бланки хранятся локально на каждом компьютере.
       </p>
     </div>
   );

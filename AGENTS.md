@@ -48,12 +48,13 @@ src/
     BigTimePanel.jsx          # полноэкранный экран времени (статус → таймер → прогресс → часы → начало/окончание)
     SampleEditorModal.jsx     # редактор бланка (встроенного/загруженного, изображение/PDF): кроп + поля + масштаб
     SampleThumbnail.jsx       # превью: изображение/отредактированное изображение/первая страница PDF (с учётом правки)
-    Sidebar.jsx               # часы, карточка времени, статус/таймер (клик — открыть BigTimePanel), сброс/админка/fullscreen
+    Sidebar.jsx               # часы + имя компьютера (desktop-чип; mobile-кнопка в действиях), карточка времени, статус/таймер, сброс/админка/fullscreen
     Stage.jsx                 # показ изображения или PDF (постранично), правка бланка, история штрихов, экспорт PNG
     DrawingCanvas.jsx         # Pointer Events, сглаженные штрихи, курсор-круг, DPR
     Toolbar.jsx               # док просмотра (Рисовать, Кадрировать, Загрузить, Скачать PNG, Убрать) и док рисования
     SamplePicker.jsx          # экран выбора бланков: один раздел «Бланк» (все образцы), drag&drop
     TimeSettingsModal.jsx     # локальное время экзамена (без даты), пресеты, кнопка «Сейчас» под выбором начала
+    ComputerNameModal.jsx     # ввод своего имени компьютера (для мониторинга), пустое поле — имя по умолчанию
     WheelPicker.jsx           # колесо выбора с клавиатурой и защитой от гонок
     AdminPanel.jsx            # вкладки: Образцы / Пресеты экзамена / Экран времени / Обновления + ссылка «Мониторинг»
     MonitorPage.jsx           # отдельная страница мониторинга компьютеров (вход по паролю админа, опрос /api/admin/clients)
@@ -67,6 +68,7 @@ src/
     samples.js                # isPdfSample, normalizeBuiltinEdit, isMeaningfulEdit, editOutputSize, createEditedImageUrl
     api.js                    # HTTP-клиент к /api/*, ApiError
     storage.js                # безопасный localStorage, ключи, кэш состояния, токен, локальные правки
+    clientName.js             # defaultComputerName(clientId) и normalizeComputerName (общие для клиента и сервера)
     localFiles.js             # IndexedDB (exam-local-db/files) для локально загруженных файлов обычного пользователя
     image.js                  # processUploadFile: проверка/сжатие изображений и проверка PDF (%PDF-)
   hooks/
@@ -98,9 +100,10 @@ tests/time.test.mjs
 - `exam.v4.adminToken` — `{ token, expiresAt }`;
 - `exam.v4.localEdits` — локальные правки кадр/масштаб обычного пользователя: `{ [sampleId]: edit | null }` (`null` — явно сбросить/скрыть глобальную правку в этом браузере);
 - `exam.v4.clientId` — постоянный идентификатор браузера (`client-<uuid>`) для heartbeat страницы мониторинга;
+- `exam.v4.computerName` — своё имя компьютера (строка до 40 символов после нормализации); если ключа нет или строка пустая, используется `defaultComputerName(clientId)` вида «Компьютер XXXX»;
 - локально загруженные файлы обычного пользователя — IndexedDB `exam-local-db` (store `files`, записи `{ id, label, blob, mime, width, height, createdAt }`), ключи выбранного образца — `local:<id>`.
 
-**Только в оперативной памяти сервера** (не на диске): `monitorClients` в `scripts/server.mjs` — для каждого `clientId` хранятся `firstSeen`, `lastSeen`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`; офлайн-записи удаляются через 2 часа, лимит 500 записей. В `state.json` / `uploads/` эти данные не пишутся и при перезапуске сервера исчезают.
+**Только в оперативной памяти сервера** (не на диске): `monitorClients` в `scripts/server.mjs` — для каждого `clientId` хранятся `name`, `firstSeen`, `lastSeen`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`; офлайн-записи удаляются через 2 часа, лимит 500 записей. В `state.json` / `uploads/` эти данные не пишутся и при перезапуске сервера исчезают.
 
 Требования продукта: **глобально синхронизируются бланки, пресеты и настройки экрана времени; время экзамена у каждого устройства своё**. Не добавляйте расписание обратно в `state.json` (на сервер на диске). Настройки экрана времени (`timeBoard`) — глобальные (админка → «Экран времени»), а факт автооткрытия — локальный для каждого устройства. Для мониторинга браузер сам отправляет своё расписание и выбранный бланк в `POST /api/client/heartbeat`; сервер принимает их только как временную телеметрию в память.
 
@@ -109,10 +112,10 @@ tests/time.test.mjs
 - `GET /api/state` — публичное глобальное состояние (без schedule).
 - `GET /api/events` — SSE: событие `state` при каждом изменении + при подключении.
 - `GET /api/uploads/:id` — файл из `uploads/`.
-- `POST /api/client/heartbeat` (публичный, без токена) `{ clientId, schedule, selected, now }` → `{ ok: true, now, onlineTimeoutMs }`. `clientId` — строка 8..80 символов `[a-zA-Z0-9_-]`; `schedule` — `{ startMinutes, endMinutes }` (целые 0..1439, не равны) или `null`; `selected` — `{ key, label, type }` (`type`: `builtin|custom|local`; label обрезается до 200 символов) или `null`; `now` — локальное время клиента (смещение к серверу ограничивается ±24 ч). Данные пишутся только в `monitorClients` (память).
+- `POST /api/client/heartbeat` (публичный, без токена) `{ clientId, name, schedule, selected, now }` → `{ ok: true, now, onlineTimeoutMs }`. `clientId` — строка 8..80 символов `[a-zA-Z0-9_-]`; `name` — строка (пробелы схлопываются, обрезается до 40 символов; пустая/отсутствующая заменяется на `defaultComputerName(clientId)`, не строка → 400); `schedule` — `{ startMinutes, endMinutes }` (целые 0..1439, не равны) или `null`; `selected` — `{ key, label, type }` (`type`: `builtin|custom|local`; label обрезается до 200 символов) или `null`; `now` — локальное время клиента (смещение к серверу ограничивается ±24 ч). Данные пишутся только в `monitorClients` (память).
 - `POST /api/admin/login` `{ password }` → `{ token, expiresAt }` (HMAC-SHA256, TTL 12 ч, rate limit 10 попыток / 5 мин на IP).
 - Защищённые (`Authorization: Bearer <token>`):
-  - `GET /api/admin/clients` — `{ now, onlineTimeoutMs, clients }`: список компьютеров для мониторинга, отсортирован по онлайну и названию бланка; у каждого `clientId`, `firstSeen`, `lastSeen`, `online`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`.
+  - `GET /api/admin/clients` — `{ now, onlineTimeoutMs, clients }`: список компьютеров для мониторинга, отсортирован по онлайну, затем по `name`, затем по названию бланка; у каждого `clientId`, `name`, `firstSeen`, `lastSeen`, `online`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`.
   - `PUT /api/admin/presets` `{ presets }`
   - `PUT /api/admin/time-board` `{ timeBoard }` — строгая валидация: `autoOpen/show*` boolean, `delayMinutes` целое 0..180, `theme` `'dark'|'light'`
   - `PUT /api/admin/hidden` `{ hiddenBuiltins }`
@@ -130,10 +133,11 @@ tests/time.test.mjs
 ## Мониторинг компьютеров
 
 - Страница `/monitor.html` (`public/monitor.html` + `src/monitor.jsx` → `dist/monitor.js`, компонент `src/components/MonitorPage.jsx`) показывает компьютеры/браузеры, где открыто приложение, и их локальные таймеры. Вход на страницу — по паролю администратора (`POST /api/admin/login`), токен хранится в том же `localStorage` (`exam.v4.adminToken`), что и у основной админки; при 401 токен очищается и снова показывается форма входа. Ссылка «Мониторинг» в шапке `AdminPanel.jsx` (`a.btn.admin-monitor-btn`, `href="./monitor.html"`, `target="_blank"`) открывает страницу в новой вкладке.
-- Данные на странице: карточки компьютеров (устройство/браузер, IP, признак «в сети» / «не в сети · N мин назад», имя открытого бланка с меткой «локально» для `selected.type === 'local'`, статус таймера, `HH:MM:SS` обратного отсчёта, расписание ЧЧ:ММ — ЧЧ:ММ, прогресс-бар) и сводка «Компьютеров в сети / Идут экзамены / Ожидают начала». Опрос `GET /api/admin/clients` каждые 2,5 с; обратный отсчёт тикает локально каждую секунду; статусы считаются через `getExamStatus(schedule, now + clockOffsetMs)` из `src/utils/time.js` (то есть по локальному времени компьютера). Пустой список — подсказка открыть приложение на другом компьютере. Тема — светлая, адаптивная (`.monitor-*` в `public/styles.css`).
-- Heartbeat в `App.jsx`: `clientId` из `STORAGE.CLIENT_ID` (`exam.v4.clientId`, генерируется `uid('client')`), `schedule`, `selected` (`{ key, label, type }` текущего `selectedSample` или `null`), `now: Date.now()`. Отправляется сразу при запуске, каждые 5 секунд, при возврате вкладки (`visibilitychange`/`focus`), `online` и через 120 мс после смены расписания или выбранного бланка. Ошибки сети игнорируются; при `navigator.onLine === false` отправка пропускается.
-- Сервер (`scripts/server.mjs`): `CLIENT_ONLINE_TIMEOUT_MS = 15000`, `CLIENT_RETENTION_MS = 2 ч`, `MAX_MONITOR_CLIENTS = 500` (при переполнении вытесняется самая старая запись), `clockOffsetMs = clamp(clientNow - serverNow, ±24 ч)`. IP берётся из `req.socket.remoteAddress` (`::ffff:` и `::1` нормализуются), устройство определяется по `User-Agent` (`Windows/macOS/Linux/Android/iOS · Chrome/Firefox/Edge/Opera/Safari`). Периодическая чистка раз в минуту (`setInterval(...).unref()`).
-- **Важно:** heartbeat не должен менять глобальное состояние, `state.json`, `uploads/` и не должен рассылать SSE; `/api/admin/clients` обязан вызывать `requireAdmin`; таймеры остаются локальными (сервер не запускает и не хранит расписание на диске).
+- Данные на странице: карточки компьютеров (крупное акцентное имя компьютера `.monitor-computer-name`, под ним вторичная приглушённая строка `.monitor-device-meta` из названия браузера/ОС `.monitor-browser` и IP `.monitor-ip`, признак «в сети» / «не в сети · N мин назад», имя открытого бланка с меткой «локально» для `selected.type === 'local'`, статус таймера, `HH:MM:SS` обратного отсчёта, расписание ЧЧ:ММ — ЧЧ:ММ, прогресс-бар) и сводка «Компьютеров в сети / Идут экзамены / Ожидают начала». Опрос `GET /api/admin/clients` каждые 2,5 с; обратный отсчёт тикает локально каждую секунду; статусы считаются через `getExamStatus(schedule, now + clockOffsetMs)` из `src/utils/time.js` (то есть по локальному времени компьютера). Пустой список — подсказка открыть приложение на другом компьютере. Тема — светлая, адаптивная (`.monitor-*` в `public/styles.css`).
+- Имя компьютера: `App.jsx` хранит `customComputerName` (`STORAGE.CLIENT_NAME` = `exam.v4.computerName`, нормализуется `normalizeComputerName`, до 40 символов) и вычисляет `computerName = customComputerName || defaultComputerName(clientId)` (например, «Компьютер 3FA8»). Изменить имя можно в `ComputerNameModal.jsx` — на десктопе по кнопке-чипу `.computer-name-chip` под часами в `Sidebar.jsx`, на мобильных (часы скрыты) по кнопке `.side-btn-name` с иконкой монитора в `.sidebar-actions`. Пустое поле сохраняется как удаление `exam.v4.computerName` и возврат к имени по умолчанию; при сбросе таймера имя не очищается. При сохранении имени `App.jsx` сразу отправляет heartbeat (зависимость `computerName` в эффекте).
+- Heartbeat в `App.jsx`: `clientId` из `STORAGE.CLIENT_ID` (`exam.v4.clientId`, генерируется `uid('client')`), `name: computerName`, `schedule`, `selected` (`{ key, label, type }` текущего `selectedSample` или `null`), `now: Date.now()`. Отправляется сразу при запуске, каждые 5 секунд, при возврате вкладки (`visibilitychange`/`focus`), `online` и через 120 мс после смены имени компьютера, расписания или выбранного бланка. Ошибки сети игнорируются; при `navigator.onLine === false` отправка пропускается.
+- Сервер (`scripts/server.mjs`): `CLIENT_ONLINE_TIMEOUT_MS = 15000`, `CLIENT_RETENTION_MS = 2 ч`, `MAX_MONITOR_CLIENTS = 500` (при переполнении вытесняется самая старая запись), `clockOffsetMs = clamp(clientNow - serverNow, ±24 ч)`. Имя проверяется `sanitizeHeartbeatName` (нестрока → 400, пустое → `defaultComputerName(clientId)`, нормализация `normalizeComputerName`), IP берётся из `req.socket.remoteAddress` (`::ffff:` и `::1` нормализуются), устройство определяется по `User-Agent` (`Windows/macOS/Linux/Android/iOS · Chrome/Firefox/Edge/Opera/Safari`). Периодическая чистка раз в минуту (`setInterval(...).unref()`).
+- **Важно:** heartbeat не должен менять глобальное состояние, `state.json`, `uploads/` и не должен рассылать SSE; `/api/admin/clients` обязан вызывать `requireAdmin`; имена и таймеры остаются локальными (сервер не хранит их на диске).
 
 ## Большой экран времени
 
@@ -216,7 +220,7 @@ tests/time.test.mjs
 11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`.
 12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits`/`customEdits` обязательна; встроенные и загруженные бланки в админке должны оставаться с одинаковым набором действий (название, кадр/масштаб, удаление); не переименовывать `SampleEditorModal.jsx` обратно в `BuiltinEditorModal.jsx`.
 13. **Локальный режим обычного пользователя:** кнопки «Загрузить файл с устройства» и «Кадрировать» на основной странице не должны требовать вход в админ-панель — без админ-сессии они работают только локально (IndexedDB + `exam.v4.localEdits`) и не обращаются к серверным эндпоинтам; не возвращать раздел «Мои файлы» на экран выбора (`SamplePicker` — один раздел «Бланк»).
-14. **Мониторинг компьютеров:** данные heartbeat хранятся только в памяти (`monitorClients`), не пишутся в `state.json`/`uploads/` и не рассылаются через SSE; `POST /api/client/heartbeat` — публичный с валидацией, `GET /api/admin/clients` — только через `requireAdmin`; при сборке должен получаться `dist/monitor.js` и `dist/monitor.html`; не убирать ссылку «Мониторинг» из `AdminPanel.jsx`.
+14. **Мониторинг компьютеров:** данные heartbeat хранятся только в памяти (`monitorClients`), не пишутся в `state.json`/`uploads/` и не рассылаются через SSE; `POST /api/client/heartbeat` — публичный с валидацией (включая `name`: нормализация, лимит 40, fallback на `defaultComputerName(clientId)`), `GET /api/admin/clients` — только через `requireAdmin`; на карточке имя компьютера — акцентное, браузер/ОС и IP — вторичные и приглушённые; при сборке должен получаться `dist/monitor.js` и `dist/monitor.html`; не убирать ссылку «Мониторинг» из `AdminPanel.jsx`.
 
 ## Типовые задачи
 

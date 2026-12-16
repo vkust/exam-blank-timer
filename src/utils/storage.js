@@ -14,6 +14,7 @@ export const STORAGE = {
   TIME_BOARD_AUTO: 'exam.v4.timeBoardAuto',
   LOCAL_EDITS: 'exam.v4.localEdits',
   CLIENT_ID: 'exam.v4.clientId',
+  CLIENT_NAME: 'exam.v4.computerName',
 };
 
 // Ключи старых версий, которые больше не используются.

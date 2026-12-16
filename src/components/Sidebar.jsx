@@ -1,5 +1,6 @@
 import {
   IconReset, IconSettings, IconFullscreen, IconFullscreenExit, IconClock, IconExpand,
+  IconMonitor, IconPen,
 } from './Icons.jsx';
 import { LABELS } from '../config.js';
 import { formatDuration, formatTimeFromMinutes } from '../utils/time.js';
@@ -12,7 +13,7 @@ const STATUS_LABEL = {
 };
 
 export default function Sidebar({
-  now, schedule, examStatus, onOpenSettings, onReset, onOpenAdmin,
+  now, schedule, examStatus, computerName, onOpenComputerName, onOpenSettings, onReset, onOpenAdmin,
   onToggleFullscreen, isFullscreen, fullscreenSupported, onOpenBigBoard,
 }) {
   const { status, rem, progress } = examStatus;
@@ -29,6 +30,17 @@ export default function Sidebar({
         <div className="clock">
           <span className="eyebrow">{LABELS.CURRENT_TIME}</span>
           <span className="clock-time mono">{currentTime}</span>
+          <button
+            type="button"
+            className="computer-name-chip"
+            onClick={onOpenComputerName}
+            aria-label={`Имя компьютера: ${computerName}. Изменить имя компьютера`}
+            title="Изменить имя компьютера"
+          >
+            <IconMonitor size={13} />
+            <span className="computer-name-chip-text">{computerName}</span>
+            <IconPen size={11} />
+          </button>
         </div>
 
         <button
@@ -85,6 +97,15 @@ export default function Sidebar({
       </div>
 
       <div className="sidebar-actions">
+        <button
+          type="button"
+          className="side-btn side-btn-name"
+          onClick={onOpenComputerName}
+          aria-label={`Имя компьютера: ${computerName}. Изменить имя компьютера`}
+          title="Имя компьютера"
+        >
+          <IconMonitor size={18} />
+        </button>
         <button
           type="button"
           className="side-btn side-btn-settings"

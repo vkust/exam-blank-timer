@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
 } from '../src/config.js';
+import { defaultComputerName, normalizeComputerName } from '../src/utils/clientName.js';
 import { UpdateManager } from './updater.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -389,6 +390,12 @@ function sanitizeHeartbeatSelected(input) {
   return { key, label, type };
 }
 
+function sanitizeHeartbeatName(input, clientId) {
+  if (input == null) return defaultComputerName(clientId);
+  if (typeof input !== 'string') return undefined;
+  return normalizeComputerName(input) || defaultComputerName(clientId);
+}
+
 function handleEvents(req, res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -545,6 +552,8 @@ async function handleApi(req, res, url) {
     if (schedule === undefined) throw new HttpError(400, 'Некорректное расписание клиента');
     const selected = sanitizeHeartbeatSelected(body.selected);
     if (selected === undefined) throw new HttpError(400, 'Некорректный выбранный бланк');
+    const name = sanitizeHeartbeatName(body.name, body.clientId);
+    if (name === undefined) throw new HttpError(400, 'Некорректное имя компьютера');
     const now = Date.now();
     const prev = monitorClients.get(body.clientId);
     if (!prev && monitorClients.size >= MAX_MONITOR_CLIENTS) {
@@ -561,6 +570,7 @@ async function handleApi(req, res, url) {
       : (prev?.clockOffsetMs || 0);
     monitorClients.set(body.clientId, {
       clientId: body.clientId,
+      name,
       firstSeen: prev?.firstSeen || now,
       lastSeen: now,
       clockOffsetMs,
@@ -579,6 +589,7 @@ async function handleApi(req, res, url) {
     const clients = [...monitorClients.values()]
       .map((c) => ({ ...c, online: now - c.lastSeen <= CLIENT_ONLINE_TIMEOUT_MS }))
       .sort((a, b) => (Number(b.online) - Number(a.online))
+        || String(a.name || '').localeCompare(String(b.name || ''), 'ru')
         || String(a.selected?.label || 'яяя').localeCompare(String(b.selected?.label || 'яяя'), 'ru'));
     sendJson(res, 200, { now, onlineTimeoutMs: CLIENT_ONLINE_TIMEOUT_MS, clients });
     return;

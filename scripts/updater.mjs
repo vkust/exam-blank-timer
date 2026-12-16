@@ -100,7 +100,7 @@ function parseLogLine(line) {
 export async function getRepoInfo(root) {
   let version = '';
   try {
-    version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || '';
+    version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8').replace(/^\uFEFF/, '')).version || '';
   } catch { /* ignore */ }
   const info = {
     isGitRepo: false,

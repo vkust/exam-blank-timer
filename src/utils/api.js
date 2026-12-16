@@ -113,4 +113,10 @@ export const api = {
   updateStatus(token) {
     return request('admin/update/status', { token });
   },
+  heartbeat(payload) {
+    return request('client/heartbeat', { method: 'POST', body: payload });
+  },
+  getMonitorClients(token) {
+    return request('admin/clients', { token });
+  },
 };

@@ -189,6 +189,14 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
   const [bigBoardOpen, setBigBoardOpen] = useState(false);
   const [editingSample, setEditingSample] = useState(null);
+  const [clientId] = useState(() => {
+    let id = safeGet(STORAGE.CLIENT_ID);
+    if (!id) {
+      id = uid('client');
+      safeSet(STORAGE.CLIENT_ID, id);
+    }
+    return id;
+  });
 
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -196,6 +204,7 @@ export default function App() {
   const pendingRef = useRef(null);
   const localSamplesRef = useRef(localSamples);
   localSamplesRef.current = localSamples;
+  const heartbeatRef = useRef(null);
 
   const fullscreenSupported = useMemo(
     () => typeof document !== 'undefined'
@@ -440,6 +449,39 @@ export default function App() {
   const examStatus = useMemo(() => getExamStatus(schedule, now), [schedule, now]);
   const occurrence = useMemo(() => getExamOccurrence(schedule, now), [schedule, now]);
   const autoHideDisabled = settingsOpen || adminOpen || loginOpen || Boolean(confirmState);
+
+  // --- Отправка состояния на сервер для страницы мониторинга (только для админа) ---
+  heartbeatRef.current = {
+    clientId,
+    schedule,
+    selected: selectedSample
+      ? { key: selectedSample.key, label: selectedSample.label, type: selectedSample.type }
+      : null,
+  };
+  const sendHeartbeat = useCallback(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const payload = heartbeatRef.current;
+    if (!payload) return;
+    api.heartbeat({ ...payload, now: Date.now() }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 5000);
+    const onVisible = () => { if (!document.hidden) sendHeartbeat(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', sendHeartbeat);
+    window.addEventListener('focus', sendHeartbeat);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', sendHeartbeat);
+      window.removeEventListener('focus', sendHeartbeat);
+    };
+  }, [sendHeartbeat]);
+  useEffect(() => {
+    const t = window.setTimeout(sendHeartbeat, 120);
+    return () => window.clearTimeout(t);
+  }, [schedule, selectedSample?.key, selectedSample?.label, selectedSample?.type, sendHeartbeat]);
 
   // --- Автооткрытие большого экрана времени через delayMinutes после начала экзамена ---
   useEffect(() => {

@@ -330,6 +330,65 @@ function scheduleRestart() {
 
 const updateManager = new UpdateManager({ root, dataDir, restart: scheduleRestart });
 
+// ---------- Мониторинг компьютеров (локальные таймеры и выбранные бланки) ----------
+
+const CLIENT_ONLINE_TIMEOUT_MS = 15000; // клиент шлёт heartbeat каждые 5 секунд
+const CLIENT_RETENTION_MS = 2 * 60 * 60 * 1000; // офлайн-записи храним 2 часа
+const CLIENT_CLOCK_MAX_SKEW_MS = 24 * 60 * 60 * 1000;
+const MAX_MONITOR_CLIENTS = 500; // защита памяти от массы случайных clientId
+const monitorClients = new Map();
+
+setInterval(() => {
+  const cutoff = Date.now() - CLIENT_RETENTION_MS;
+  for (const [id, client] of monitorClients) {
+    if (client.lastSeen < cutoff) monitorClients.delete(id);
+  }
+}, 60 * 1000).unref();
+
+function getClientIp(req) {
+  let ip = (req.socket && req.socket.remoteAddress) || '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip === '::1') ip = '127.0.0.1';
+  return ip;
+}
+
+function describeDevice(userAgent) {
+  const ua = String(userAgent || '');
+  let os = 'Неизвестная ОС';
+  if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+  let browser = 'Браузер';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+  return `${os} · ${browser}`;
+}
+
+function sanitizeHeartbeatSchedule(input) {
+  if (input == null) return null;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const { startMinutes, endMinutes } = input;
+  if (!Number.isInteger(startMinutes) || !Number.isInteger(endMinutes)) return undefined;
+  if (startMinutes < 0 || startMinutes >= 1440 || endMinutes < 0 || endMinutes >= 1440) return undefined;
+  if (startMinutes === endMinutes) return undefined;
+  return { startMinutes, endMinutes };
+}
+
+function sanitizeHeartbeatSelected(input) {
+  if (input == null) return null;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  if (typeof input.key !== 'string' || typeof input.label !== 'string') return undefined;
+  const type = input.type === 'builtin' || input.type === 'custom' || input.type === 'local' ? input.type : 'builtin';
+  const label = input.label.trim().slice(0, 200) || 'Без названия';
+  const key = input.key.slice(0, 120);
+  return { key, label, type };
+}
+
 function handleEvents(req, res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -474,6 +533,54 @@ async function handleApi(req, res, url) {
 
   if (pathname === '/api/state' && method === 'GET') {
     sendJson(res, 200, publicState());
+    return;
+  }
+
+  if (pathname === '/api/client/heartbeat' && method === 'POST') {
+    const body = await readJson(req);
+    if (!body || typeof body.clientId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.clientId)) {
+      throw new HttpError(400, 'Некорректный идентификатор клиента');
+    }
+    const schedule = sanitizeHeartbeatSchedule(body.schedule);
+    if (schedule === undefined) throw new HttpError(400, 'Некорректное расписание клиента');
+    const selected = sanitizeHeartbeatSelected(body.selected);
+    if (selected === undefined) throw new HttpError(400, 'Некорректный выбранный бланк');
+    const now = Date.now();
+    const prev = monitorClients.get(body.clientId);
+    if (!prev && monitorClients.size >= MAX_MONITOR_CLIENTS) {
+      let oldestId = null;
+      let oldestSeen = Infinity;
+      for (const [id, c] of monitorClients) {
+        if (c.lastSeen < oldestSeen) { oldestSeen = c.lastSeen; oldestId = id; }
+      }
+      if (oldestId) monitorClients.delete(oldestId);
+    }
+    const clientNow = Number(body.now);
+    const clockOffsetMs = Number.isFinite(clientNow)
+      ? Math.max(-CLIENT_CLOCK_MAX_SKEW_MS, Math.min(CLIENT_CLOCK_MAX_SKEW_MS, clientNow - now))
+      : (prev?.clockOffsetMs || 0);
+    monitorClients.set(body.clientId, {
+      clientId: body.clientId,
+      firstSeen: prev?.firstSeen || now,
+      lastSeen: now,
+      clockOffsetMs,
+      schedule,
+      selected,
+      ip: getClientIp(req),
+      device: describeDevice(req.headers['user-agent']),
+    });
+    sendJson(res, 200, { ok: true, now, onlineTimeoutMs: CLIENT_ONLINE_TIMEOUT_MS });
+    return;
+  }
+
+  if (pathname === '/api/admin/clients' && method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    const now = Date.now();
+    const clients = [...monitorClients.values()]
+      .map((c) => ({ ...c, online: now - c.lastSeen <= CLIENT_ONLINE_TIMEOUT_MS }))
+      .sort((a, b) => (Number(b.online) - Number(a.online))
+        || String(a.selected?.label || 'яяя').localeCompare(String(b.selected?.label || 'яяя'), 'ru'));
+    sendJson(res, 200, { now, onlineTimeoutMs: CLIENT_ONLINE_TIMEOUT_MS, clients });
     return;
   }
 

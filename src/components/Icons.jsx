@@ -117,6 +117,12 @@ export const IconClock = (p) => (
 export const IconCheck = (p) => (
   <Svg strokeWidth={2.5} {...p}><path d="M5 12l5 5L20 7" /></Svg>
 );
+export const IconMonitor = (p) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="12" rx="2" />
+    <path d="M8 20h8M12 16v4" />
+  </Svg>
+);
 export const IconLock = (p) => (
   <Svg {...p}>
     <rect x="4" y="11" width="16" height="10" rx="2.5" />

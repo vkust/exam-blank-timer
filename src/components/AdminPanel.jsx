@@ -3,7 +3,7 @@ import Modal from './Modal.jsx';
 import SampleThumbnail from './SampleThumbnail.jsx';
 import {
   IconClose, IconUpload, IconTrash, IconPlus, IconReset, IconAlert, IconLogout,
-  IconCheck, IconDownload, IconClock, IconCrop,
+  IconCheck, IconDownload, IconClock, IconCrop, IconMonitor,
 } from './Icons.jsx';
 import {
   DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
@@ -387,6 +387,17 @@ export default function AdminPanel({
           <p className="modal-subtitle">Настройки общие для всех устройств и сохраняются на сервере</p>
         </div>
         <div className="admin-header-actions">
+          <a
+            className="btn btn-secondary btn-sm admin-monitor-btn"
+            href="./monitor.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Открыть страницу мониторинга компьютеров"
+            title="Открыть мониторинг компьютеров в новой вкладке"
+          >
+            <IconMonitor size={16} />
+            <span className="admin-monitor-label">Мониторинг</span>
+          </a>
           <button
             type="button"
             className="btn btn-secondary btn-sm admin-logout-btn"

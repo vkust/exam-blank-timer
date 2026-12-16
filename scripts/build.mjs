@@ -39,7 +39,10 @@ if (!fs.existsSync(pdfWorkerSrc)) {
 fs.copyFileSync(pdfWorkerSrc, path.join(dist, 'pdf.worker.min.mjs'));
 
 await build({
-  entryPoints: [path.join(root, 'src/main.jsx')],
+  entryPoints: {
+    app: path.join(root, 'src/main.jsx'),
+    monitor: path.join(root, 'src/monitor.jsx'),
+  },
   bundle: true,
   format: 'iife',
   target: ['es2020', 'chrome90', 'firefox90', 'safari15'],
@@ -48,7 +51,8 @@ await build({
   legalComments: 'none',
   jsx: 'automatic',
   define: { 'process.env.NODE_ENV': '"production"' },
-  outfile: path.join(dist, 'app.js'),
+  outdir: dist,
+  entryNames: '[name]',
   logLevel: 'warning',
 });
 

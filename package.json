@@ -1,9 +1,13 @@
 ﻿{
   "name": "exam-blank-timer",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "private": true,
-  "description": "Р‘Р»Р°РЅРєРё Р•Р“Р­/РёС‚РѕРіРѕРІРѕРіРѕ СЃРѕС‡РёРЅРµРЅРёСЏ СЃ С‚Р°Р№РјРµСЂРѕРј СЌРєР·Р°РјРµРЅР°, СЂРёСЃРѕРІР°РЅРёРµРј Рё РѕР±С‰РёРјРё РЅР°СЃС‚СЂРѕР№РєР°РјРё РЅР° СЃРµСЂРІРµСЂРµ",
+  "description": "Бланки ЕГЭ/итогового сочинения с таймером экзамена, рисованием и общими настройками на сервере",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vkust/exam-blank-timer.git"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node --env-file-if-exists=.env scripts/start.mjs",
@@ -19,4 +23,3 @@
     "esbuild": "0.28.2"
   }
 }
-

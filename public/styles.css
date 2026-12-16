@@ -1940,55 +1940,37 @@ button:disabled {
   font-size: 11px;
 }
 
-.update-commit-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.update-release-meta {
   display: flex;
-  flex-direction: column;
-  max-height: 220px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.update-release-meta a {
+  color: var(--blue);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.update-release-meta a:hover {
+  text-decoration: underline;
+}
+
+.update-notes {
+  max-height: 200px;
   overflow-y: auto;
+  padding: 12px 14px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
   background: var(--surface-2);
-}
-
-.update-commit-list li {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 7px 10px;
   font-size: 12px;
-}
-
-.update-commit-list li + li {
-  border-top: 1px solid var(--border);
-}
-
-.update-commit-list code {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: #fff;
-  font-family: var(--mono);
-  font-size: 11px;
+  line-height: 1.55;
   color: var(--text-2);
-}
-
-.update-commit-subject {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-2);
-  line-height: 1.35;
+  white-space: pre-wrap;
   word-break: break-word;
-}
-
-.update-commit-date {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
 }
 
 .update-ok {

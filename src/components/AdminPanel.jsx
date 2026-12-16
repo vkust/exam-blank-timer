@@ -11,7 +11,10 @@ import { uid } from '../utils/storage.js';
 
 const UPDATE_PHASE_LABELS = {
   starting: 'Запуск обновления…',
-  pull: 'Получение изменений из GitHub…',
+  download: 'Скачивание релиза с GitHub…',
+  extract: 'Распаковка архива релиза…',
+  backup: 'Резервная копия файлов…',
+  apply: 'Применение файлов релиза…',
   install: 'Установка зависимостей…',
   build: 'Сборка проекта…',
   done: 'Обновление установлено',
@@ -20,14 +23,6 @@ const UPDATE_PHASE_LABELS = {
   restarting: 'Перезапуск сервера…',
 };
 
-function pluralCommits(n) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return 'коммит';
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'коммита';
-  return 'коммитов';
-}
-
 function formatUpdateDate(value) {
   if (!value) return '';
   const d = new Date(value);
@@ -35,13 +30,6 @@ function formatUpdateDate(value) {
   return d.toLocaleString('ru-RU', {
     day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
-}
-
-function formatCommitDate(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 }
 
 export default function AdminPanel({
@@ -112,17 +100,17 @@ export default function AdminPanel({
   function startUpdatePolling(job) {
     stopUpdatePolling();
     const tokenId = pollTokenRef.current;
-    setUpdatePhase('pull');
+    setUpdatePhase('download');
     const tick = async () => {
       if (pollTokenRef.current !== tokenId) return;
       try {
         const status = await onUpdateStatus();
         if (pollTokenRef.current !== tokenId) return;
-        setUpdatePhase(status.phase || 'pull');
+        setUpdatePhase(status.phase || 'download');
         if (status.log) setUpdateLog(status.log);
         if (!status.running) {
           const last = status.lastUpdate;
-          if (last && last.at >= job.startedAt - 3000 && last.to === job.to && last.ok) {
+          if (last && last.at >= job.startedAt - 3000 && last.toTag === job.to && last.ok) {
             setUpdatePhase('done');
             setUpdateApplying(false);
             setUpdateDone(true);
@@ -130,9 +118,8 @@ export default function AdminPanel({
             setUpdateInfo((prev) => (prev ? {
               ...prev,
               updateAvailable: false,
-              behind: 0,
+              ahead: false,
               dirty: false,
-              commits: [],
               current: status.current || prev.current,
               lastUpdate: last,
             } : prev));
@@ -146,7 +133,7 @@ export default function AdminPanel({
             if (last.log) setUpdateLog(last.log);
             return;
           }
-          if (status.current?.commit === job.to) {
+          if (status.current?.installedTag === job.to) {
             setUpdatePhase('done');
             setUpdateApplying(false);
             setUpdateDone(true);
@@ -661,17 +648,15 @@ export default function AdminPanel({
                 {updateInfo ? (
                   <p className="update-current">
                     {updateInfo.current?.version ? `Версия ${updateInfo.current.version}` : 'Версия не определена'}
-                    {updateInfo.current?.isGitRepo && (
-                      <>
-                        {' · '}{updateInfo.current.branch ? `ветка ${updateInfo.current.branch}` : 'ветка не определена'}
-                        {updateInfo.current.shortCommit ? ` · коммит ${updateInfo.current.shortCommit}` : ''}
-                      </>
-                    )}
-                    {updateInfo.current?.subject ? ` — ${updateInfo.current.subject}` : ''}
+                    {updateInfo.current?.installedTag ? ` · релиз ${updateInfo.current.installedTag}` : ''}
+                    {updateInfo.repo ? ` · ${updateInfo.repo}` : ''}
+                    {updateInfo.current?.isGitRepo && updateInfo.current.shortCommit
+                      ? ` · git ${updateInfo.current.branch || 'HEAD'} @ ${updateInfo.current.shortCommit}`
+                      : ''}
                   </p>
                 ) : (
                   <p className="update-current">
-                    Нажмите «Проверить обновления», чтобы узнать, есть ли новые изменения на GitHub.
+                    Нажмите «Проверить обновления», чтобы узнать, есть ли новые релизы на GitHub.
                   </p>
                 )}
               </div>
@@ -704,11 +689,15 @@ export default function AdminPanel({
                   <div className="update-available-head">
                     <div>
                       <strong className="update-available-title">
-                        Доступно обновление{updateInfo.behind > 1 ? ` (${updateInfo.behind} ${pluralCommits(updateInfo.behind)})` : ''}
+                        Доступен релиз {updateInfo.latest?.tag}
+                        {updateInfo.latest?.name && updateInfo.latest.name !== updateInfo.latest.tag
+                          ? ` — ${updateInfo.latest.name}`
+                          : ''}
                       </strong>
                       <p className="update-hint">
-                        Изменения будут скачаны из GitHub, проект пересоберётся и сервер перезапустится.
-                        Бланки, пресеты и файлы в <code>server-data</code> сохранятся.
+                        Архив релиза будет скачан с GitHub и установлен в папку проекта, зависимости и
+                        клиент пересоберутся, сервер перезапустится. Работает и для серверов, запущенных
+                        не из git-клона. Бланки, пресеты и файлы в <code>server-data</code> сохранятся.
                       </p>
                     </div>
                     <button
@@ -724,26 +713,31 @@ export default function AdminPanel({
                   {updateInfo.dirty && (
                     <p className="form-note is-warning">
                       <IconAlert size={16} />
-                      На сервере есть несохранённые изменения файлов проекта — обновление недоступно до их коммита или отмены.
+                      На сервере есть несохранённые изменения отслеживаемых файлов — обновление недоступно до их коммита или отмены.
                     </p>
                   )}
-                  {updateInfo.commits?.length > 0 && (
-                    <ul className="update-commit-list">
-                      {updateInfo.commits.map((commit) => (
-                        <li key={commit.commit}>
-                          <code title={commit.commit}>{commit.shortCommit}</code>
-                          <span className="update-commit-subject">{commit.subject}</span>
-                          <span className="update-commit-date">{formatCommitDate(commit.date)}</span>
-                        </li>
-                      ))}
-                    </ul>
+                  <div className="update-release-meta">
+                    {updateInfo.latest?.publishedAt && (
+                      <span>Опубликован {formatUpdateDate(updateInfo.latest.publishedAt)}</span>
+                    )}
+                    {updateInfo.latest?.htmlUrl && (
+                      <a href={updateInfo.latest.htmlUrl} target="_blank" rel="noreferrer">
+                        Открыть релиз на GitHub ↗
+                      </a>
+                    )}
+                  </div>
+                  {updateInfo.latest?.notes?.trim() && (
+                    <div className="update-notes" aria-label="Описание релиза">
+                      {updateInfo.latest.notes.trim()}
+                    </div>
                   )}
                 </div>
               ) : (
                 <p className="form-note is-success update-ok" role="status">
                   <IconCheck size={16} />
-                  Установлена последняя версия
-                  {updateInfo.checkedAt ? ` (проверено ${new Date(updateInfo.checkedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })})` : ''}.
+                  {updateInfo.ahead
+                    ? `Установленная версия ${updateInfo.current?.version || ''} новее последнего релиза (${updateInfo.latest?.tag || '—'}).`
+                    : `Установлена последняя версия${updateInfo.latest?.tag ? ` — релиз ${updateInfo.latest.tag}` : ''}${updateInfo.checkedAt ? ` (проверено ${new Date(updateInfo.checkedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })})` : ''}.`}
                 </p>
               )
             )}
@@ -752,7 +746,7 @@ export default function AdminPanel({
               <p className="update-last">
                 Последнее обновление: {formatUpdateDate(updateInfo.lastUpdate.at)}
                 {updateInfo.lastUpdate.ok
-                  ? ` — успешно${updateInfo.lastUpdate.toShort ? `, коммит ${updateInfo.lastUpdate.toShort}` : ''}`
+                  ? ` — успешно${updateInfo.lastUpdate.toTag ? `, релиз ${updateInfo.lastUpdate.toTag}` : ''}${updateInfo.lastUpdate.toVersion ? ` (версия ${updateInfo.lastUpdate.toVersion})` : ''}`
                   : ` — ошибка: ${updateInfo.lastUpdate.error || 'неизвестная ошибка'}`}
               </p>
             )}

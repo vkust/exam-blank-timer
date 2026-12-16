@@ -2,9 +2,11 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Modal from './Modal.jsx';
 import {
   IconClose, IconUpload, IconTrash, IconPlus, IconReset, IconAlert, IconLogout,
-  IconCheck, IconDownload,
+  IconCheck, IconDownload, IconClock,
 } from './Icons.jsx';
-import { DEFAULT_PRESETS, LIMITS } from '../config.js';
+import {
+  DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
+} from '../config.js';
 import { formatBytes } from '../utils/image.js';
 import { formatMinutes } from '../utils/time.js';
 import { uid } from '../utils/storage.js';
@@ -46,6 +48,8 @@ export default function AdminPanel({
   onDeleteCustom,
   presets,
   onSavePresets,
+  timeBoard,
+  onSaveTimeBoard,
   askConfirm,
   serverError,
   onCheckUpdates,
@@ -60,6 +64,12 @@ export default function AdminPanel({
   const [savingPresets, setSavingPresets] = useState(false);
   const [presetError, setPresetError] = useState('');
   const hiddenSet = new Set(hiddenIds);
+
+  // Черновик настроек экрана времени
+  const [draftTimeBoard, setDraftTimeBoard] = useState({ ...DEFAULT_TIME_BOARD });
+  const [timeBoardDirty, setTimeBoardDirty] = useState(false);
+  const [savingTimeBoard, setSavingTimeBoard] = useState(false);
+  const [timeBoardError, setTimeBoardError] = useState('');
 
   // Состояние вкладки «Обновления»
   const pollTimerRef = useRef(null);
@@ -201,6 +211,10 @@ export default function AdminPanel({
     setPresetsDirty(false);
     setPresetError('');
     setSavingPresets(false);
+    setDraftTimeBoard({ ...DEFAULT_TIME_BOARD, ...(timeBoard || {}) });
+    setTimeBoardDirty(false);
+    setTimeBoardError('');
+    setSavingTimeBoard(false);
     setUpdateInfo(null);
     setUpdateChecking(false);
     setUpdateError('');
@@ -225,19 +239,68 @@ export default function AdminPanel({
     if (open && !presetsDirty) setDraftPresets(presets.map((p) => ({ ...p })));
   }, [presets, open, presetsDirty]);
 
+  useEffect(() => {
+    if (open && !timeBoardDirty) {
+      setDraftTimeBoard({ ...DEFAULT_TIME_BOARD, ...(timeBoard || {}) });
+    }
+  }, [timeBoard, open, timeBoardDirty]);
+
   const guardUnsaved = useCallback((action) => {
-    if (!presetsDirty) {
+    if (!presetsDirty && !timeBoardDirty) {
       action();
       return;
     }
     askConfirm({
       title: 'Закрыть без сохранения?',
-      message: 'Изменения в пресетах экзамена не сохранены и будут потеряны.',
+      message: 'Изменения в пресетах или настройках экрана времени не сохранены и будут потеряны.',
       confirmLabel: 'Закрыть без сохранения',
       danger: true,
       onConfirm: action,
     });
-  }, [presetsDirty, askConfirm]);
+  }, [presetsDirty, timeBoardDirty, askConfirm]);
+
+  const updateTimeBoard = (patch) => {
+    setDraftTimeBoard((prev) => ({ ...prev, ...patch }));
+    setTimeBoardDirty(true);
+    setTimeBoardError('');
+  };
+
+  const cancelTimeBoardChanges = () => {
+    setDraftTimeBoard({ ...DEFAULT_TIME_BOARD, ...(timeBoard || {}) });
+    setTimeBoardDirty(false);
+    setTimeBoardError('');
+  };
+
+  const resetTimeBoardDefaults = () => {
+    setDraftTimeBoard({ ...DEFAULT_TIME_BOARD });
+    setTimeBoardDirty(true);
+    setTimeBoardError('');
+  };
+
+  const saveTimeBoard = async () => {
+    const delayNum = Math.round(Number(draftTimeBoard.delayMinutes));
+    const cleaned = {
+      autoOpen: Boolean(draftTimeBoard.autoOpen),
+      delayMinutes: Number.isFinite(delayNum)
+        ? Math.min(TIME_BOARD_LIMITS.MAX_DELAY_MINUTES, Math.max(TIME_BOARD_LIMITS.MIN_DELAY_MINUTES, delayNum))
+        : DEFAULT_TIME_BOARD.delayMinutes,
+      theme: draftTimeBoard.theme === 'light' ? 'light' : 'dark',
+      showCurrentTime: Boolean(draftTimeBoard.showCurrentTime),
+      showSchedule: Boolean(draftTimeBoard.showSchedule),
+      showProgress: Boolean(draftTimeBoard.showProgress),
+    };
+    setSavingTimeBoard(true);
+    setTimeBoardError('');
+    try {
+      await onSaveTimeBoard(cleaned);
+      setDraftTimeBoard(cleaned);
+      setTimeBoardDirty(false);
+    } catch (err) {
+      setTimeBoardError(err?.message || 'Не удалось сохранить настройки экрана времени');
+    } finally {
+      setSavingTimeBoard(false);
+    }
+  };
 
   const handleClose = () => guardUnsaved(onClose);
   const handleLogoutClick = () => guardUnsaved(onLogout);
@@ -359,6 +422,19 @@ export default function AdminPanel({
           Пресеты экзамена
           <span className="admin-tab-count">{presets.length}</span>
           {presetsDirty && <span className="admin-dirty-dot" title="Есть несохранённые изменения" />}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="admin-tab-timeboard"
+          aria-selected={tab === 'timeboard'}
+          aria-controls="admin-panel-timeboard"
+          className={`admin-tab${tab === 'timeboard' ? ' is-active' : ''}`}
+          onClick={() => setTab('timeboard')}
+        >
+          <IconClock size={14} />
+          Экран времени
+          {timeBoardDirty && <span className="admin-dirty-dot" title="Есть несохранённые изменения" />}
         </button>
         <button
           type="button"
@@ -628,6 +704,207 @@ export default function AdminPanel({
             </div>
           ) : (
             <p className="admin-footer-note">Изменения сохраняются на сервере и применяются у всех пользователей.</p>
+          )}
+        </div>
+      )}
+
+      {tab === 'timeboard' && (
+        <div id="admin-panel-timeboard" role="tabpanel" aria-labelledby="admin-tab-timeboard" className="admin-panel">
+          {serverError && (
+            <p className="form-note is-warning" role="status">
+              <IconAlert size={16} />
+              Нет связи с сервером — сохранить настройки экрана времени сейчас не получится.
+            </p>
+          )}
+
+          <div className="admin-presets-toolbar">
+            <p className="admin-hint">
+              Большой экран времени открывается на весь экран. По умолчанию — тёмный фон и
+              автоматическое открытие через 2 минуты после начала экзамена. Порядок элементов:
+              статус → оставшееся время → прогресс → текущее время → начало и окончание.
+            </p>
+            <div className="admin-presets-actions">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={resetTimeBoardDefaults}>
+                <IconReset size={16} />
+                Значения по умолчанию
+              </button>
+            </div>
+          </div>
+
+          <div className="admin-settings-card">
+            <div className="admin-setting-row">
+              <div className="admin-setting-text">
+                <span className="admin-setting-title">Автоматически открывать экран времени</span>
+                <span className="admin-hint">
+                  Через заданное время после начала экзамена панель сама откроется на весь экран
+                  (один раз за сессию на каждом устройстве). Закрыть можно кнопкой «Вернуться» или Esc.
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftTimeBoard.autoOpen}
+                aria-label="Автоматически открывать экран времени"
+                className={`switch${draftTimeBoard.autoOpen ? ' is-on' : ''}`}
+                onClick={() => updateTimeBoard({ autoOpen: !draftTimeBoard.autoOpen })}
+              >
+                <span className="switch-thumb" />
+              </button>
+            </div>
+
+            <div className={`admin-setting-row${draftTimeBoard.autoOpen ? '' : ' is-disabled'}`}>
+              <div className="admin-setting-text">
+                <span className="admin-setting-title">Открывать через</span>
+                <span className="admin-hint">
+                  Минут после начала экзамена. 0 — открыть сразу после начала. По умолчанию — 2 минуты.
+                </span>
+              </div>
+              <label className="admin-minutes-field">
+                <span className="visually-hidden">Задержка автооткрытия в минутах</span>
+                <input
+                  className="input admin-minutes-input admin-delay-input"
+                  type="number"
+                  inputMode="numeric"
+                  min={TIME_BOARD_LIMITS.MIN_DELAY_MINUTES}
+                  max={TIME_BOARD_LIMITS.MAX_DELAY_MINUTES}
+                  step={1}
+                  value={draftTimeBoard.delayMinutes}
+                  disabled={!draftTimeBoard.autoOpen}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const n = raw === '' ? 0 : Math.floor(Number(raw));
+                    updateTimeBoard({
+                      delayMinutes: Number.isFinite(n)
+                        ? Math.max(TIME_BOARD_LIMITS.MIN_DELAY_MINUTES, Math.min(TIME_BOARD_LIMITS.MAX_DELAY_MINUTES, n))
+                        : 0,
+                    });
+                  }}
+                  onBlur={() => {
+                    const n = Math.round(Number(draftTimeBoard.delayMinutes));
+                    if (!Number.isFinite(n) || n < TIME_BOARD_LIMITS.MIN_DELAY_MINUTES) {
+                      updateTimeBoard({ delayMinutes: DEFAULT_TIME_BOARD.delayMinutes });
+                    }
+                  }}
+                />
+                <span className="admin-minutes-suffix" aria-hidden="true">мин</span>
+              </label>
+            </div>
+
+            <div className="admin-setting-row">
+              <div className="admin-setting-text">
+                <span className="admin-setting-title">Оформление</span>
+                <span className="admin-hint">По умолчанию используется тёмный фон.</span>
+              </div>
+              <div className="theme-choices" role="group" aria-label="Тема экрана времени">
+                <button
+                  type="button"
+                  className={`theme-choice${draftTimeBoard.theme !== 'light' ? ' is-active' : ''}`}
+                  aria-pressed={draftTimeBoard.theme !== 'light'}
+                  onClick={() => updateTimeBoard({ theme: 'dark' })}
+                >
+                  <span className="theme-swatch theme-swatch-dark" aria-hidden="true" />
+                  Тёмная
+                </button>
+                <button
+                  type="button"
+                  className={`theme-choice${draftTimeBoard.theme === 'light' ? ' is-active' : ''}`}
+                  aria-pressed={draftTimeBoard.theme === 'light'}
+                  onClick={() => updateTimeBoard({ theme: 'light' })}
+                >
+                  <span className="theme-swatch theme-swatch-light" aria-hidden="true" />
+                  Светлая
+                </button>
+              </div>
+            </div>
+
+            <div className="admin-setting-row">
+              <div className="admin-setting-text">
+                <span className="admin-setting-title">Текущее время</span>
+                <span className="admin-hint">Показывать часы в нижнем блоке экрана.</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftTimeBoard.showCurrentTime}
+                aria-label="Показывать текущее время"
+                className={`switch${draftTimeBoard.showCurrentTime ? ' is-on' : ''}`}
+                onClick={() => updateTimeBoard({ showCurrentTime: !draftTimeBoard.showCurrentTime })}
+              >
+                <span className="switch-thumb" />
+              </button>
+            </div>
+
+            <div className="admin-setting-row">
+              <div className="admin-setting-text">
+                <span className="admin-setting-title">Время начала и окончания</span>
+                <span className="admin-hint">Показывать расписание экзамена на большом экране.</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftTimeBoard.showSchedule}
+                aria-label="Показывать время начала и окончания"
+                className={`switch${draftTimeBoard.showSchedule ? ' is-on' : ''}`}
+                onClick={() => updateTimeBoard({ showSchedule: !draftTimeBoard.showSchedule })}
+              >
+                <span className="switch-thumb" />
+              </button>
+            </div>
+
+            <div className="admin-setting-row">
+              <div className="admin-setting-text">
+                <span className="admin-setting-title">Прогресс экзамена</span>
+                <span className="admin-hint">Полоса «сколько прошло» под таймером.</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftTimeBoard.showProgress}
+                aria-label="Показывать прогресс экзамена"
+                className={`switch${draftTimeBoard.showProgress ? ' is-on' : ''}`}
+                onClick={() => updateTimeBoard({ showProgress: !draftTimeBoard.showProgress })}
+              >
+                <span className="switch-thumb" />
+              </button>
+            </div>
+          </div>
+
+          {timeBoardError && (
+            <p className="form-note is-error" role="alert">
+              <IconAlert size={16} /> {timeBoardError}
+            </p>
+          )}
+
+          {timeBoardDirty ? (
+            <div className="admin-presets-footer">
+              <span className="admin-dirty-label">
+                <span className="admin-dirty-dot" aria-hidden="true" />
+                Есть несохранённые изменения
+              </span>
+              <div className="admin-presets-footer-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={cancelTimeBoardChanges}
+                  disabled={savingTimeBoard}
+                >
+                  Отменить изменения
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={saveTimeBoard}
+                  disabled={savingTimeBoard}
+                >
+                  {savingTimeBoard ? 'Сохранение…' : 'Сохранить настройки'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="admin-footer-note">
+              Настройки общие для всех устройств и применяются сразу после сохранения.
+            </p>
           )}
         </div>
       )}

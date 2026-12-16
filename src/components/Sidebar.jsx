@@ -1,5 +1,5 @@
 import {
-  IconReset, IconSettings, IconFullscreen, IconFullscreenExit, IconClock,
+  IconReset, IconSettings, IconFullscreen, IconFullscreenExit, IconClock, IconExpand,
 } from './Icons.jsx';
 import { LABELS } from '../config.js';
 import { formatDuration, formatTimeFromMinutes } from '../utils/time.js';
@@ -13,7 +13,7 @@ const STATUS_LABEL = {
 
 export default function Sidebar({
   now, schedule, examStatus, onOpenSettings, onReset, onOpenAdmin,
-  onToggleFullscreen, isFullscreen, fullscreenSupported,
+  onToggleFullscreen, isFullscreen, fullscreenSupported, onOpenBigBoard,
 }) {
   const { status, rem, progress } = examStatus;
   const urgent = status === 'running' && rem <= 5 * 60 * 1000;
@@ -53,15 +53,22 @@ export default function Sidebar({
         </button>
 
         <div className="timer-block">
-          <div className="timer-line">
+          <button
+            type="button"
+            className="timer-open"
+            onClick={onOpenBigBoard}
+            aria-label="Открыть экран времени во весь экран"
+            title="Открыть экран времени во весь экран (T)"
+          >
+            <span className="timer-open-icon" aria-hidden="true"><IconExpand size={15} /></span>
             <span className={`status-pill is-${status}`} aria-live="polite">{STATUS_LABEL[status]}</span>
             <span className={`countdown mono is-${status}${urgent ? ' is-urgent' : ''}`}>
               {formatDuration(rem)}
             </span>
-          </div>
-          <span className="mobile-schedule mono">
-            {schedule ? `${startText} — ${endText}` : 'Время экзамена не задано'}
-          </span>
+            <span className="mobile-schedule mono">
+              {schedule ? `${startText} — ${endText}` : 'Время экзамена не задано'}
+            </span>
+          </button>
           {(status === 'running' || status === 'finished') && (
             <div
               className={`progress${status === 'finished' ? ' is-finished' : ''}${urgent ? ' is-urgent' : ''}`}

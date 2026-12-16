@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  BUILTIN_SAMPLES, DEFAULT_PRESETS, LIMITS,
+  BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
 } from '../src/config.js';
 import { UpdateManager } from './updater.mjs';
 
@@ -44,9 +44,35 @@ function defaultState() {
     version: 1,
     updatedAt: Date.now(),
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
+    timeBoard: { ...DEFAULT_TIME_BOARD },
     hiddenBuiltins: [],
     customSamples: [],
   };
+}
+
+function sanitizeTimeBoard(raw, { strict = false } = {}) {
+  const base = { ...DEFAULT_TIME_BOARD };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return strict ? null : base;
+  }
+  const readBool = (key) => {
+    if (typeof raw[key] === 'boolean') return raw[key];
+    return strict ? null : base[key];
+  };
+  const autoOpen = readBool('autoOpen');
+  const showCurrentTime = readBool('showCurrentTime');
+  const showSchedule = readBool('showSchedule');
+  const showProgress = readBool('showProgress');
+  const delayNum = Number(raw.delayMinutes);
+  const delayOk = Number.isInteger(delayNum)
+    && delayNum >= TIME_BOARD_LIMITS.MIN_DELAY_MINUTES
+    && delayNum <= TIME_BOARD_LIMITS.MAX_DELAY_MINUTES;
+  const delayMinutes = delayOk ? delayNum : (strict ? null : base.delayMinutes);
+  const theme = raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : (strict ? null : base.theme);
+  if ([autoOpen, showCurrentTime, showSchedule, showProgress, delayMinutes, theme].some((v) => v === null)) {
+    return null;
+  }
+  return { autoOpen, delayMinutes, theme, showCurrentTime, showSchedule, showProgress };
 }
 
 function sanitizePresets(raw) {
@@ -75,6 +101,7 @@ function sanitizeStoredState(raw) {
   if (!raw || typeof raw !== 'object') return base;
   // Время экзамена хранится локально в каждом браузере и на сервер не попадает.
   const presets = sanitizePresets(raw.presets) ?? base.presets;
+  const timeBoard = sanitizeTimeBoard(raw.timeBoard) ?? base.timeBoard;
   const hiddenBuiltins = Array.isArray(raw.hiddenBuiltins)
     ? [...new Set(raw.hiddenBuiltins.filter((id) => BUILTIN_IDS.has(id)))]
     : [];
@@ -96,6 +123,7 @@ function sanitizeStoredState(raw) {
     version: Number.isInteger(raw.version) && raw.version > 0 ? raw.version : 1,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : Date.now(),
     presets,
+    timeBoard,
     hiddenBuiltins,
     customSamples,
   };
@@ -126,6 +154,7 @@ function publicState() {
     version: state.version,
     updatedAt: state.updatedAt,
     presets: state.presets,
+    timeBoard: state.timeBoard,
     hiddenBuiltins: state.hiddenBuiltins,
     customSamples: state.customSamples.map((s) => ({
       id: s.id,
@@ -440,6 +469,16 @@ async function handleApi(req, res, url) {
     const presets = sanitizePresets(body.presets);
     if (!presets) throw new HttpError(400, 'Некорректный список пресетов');
     const next = await mutate((draft) => { draft.presets = presets; });
+    sendJson(res, 200, next);
+    return;
+  }
+
+  if (pathname === '/api/admin/time-board' && method === 'PUT') {
+    if (!requireAdmin(req, res)) return;
+    const body = await readJson(req);
+    const parsed = sanitizeTimeBoard(body.timeBoard, { strict: true });
+    if (!parsed) throw new HttpError(400, 'Некорректные настройки экрана времени');
+    const next = await mutate((draft) => { draft.timeBoard = parsed; });
     sendJson(res, 200, next);
     return;
   }

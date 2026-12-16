@@ -8,18 +8,21 @@ import TimeSettingsModal from './components/TimeSettingsModal.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
 import AdminLoginModal from './components/AdminLoginModal.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
+import BigTimePanel from './components/BigTimePanel.jsx';
 import {
-  BUILTIN_SAMPLES, DEFAULT_PRESETS, LIMITS,
+  BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
 } from './config.js';
 import {
-  safeGet, safeSet, safeRemove, loadCachedState, saveCachedState,
+  STORAGE, safeGet, safeSet, safeRemove, loadCachedState, saveCachedState,
   loadAdminToken, saveAdminToken, clearAdminToken,
   removeStrokes, clearLocalExamData, clearLegacyKeys,
   loadLocalSchedule, saveLocalSchedule,
 } from './utils/storage.js';
 import { api, ApiError } from './utils/api.js';
 import { processImageFile } from './utils/image.js';
-import { getExamStatus, isValidSchedule } from './utils/time.js';
+import {
+  getExamOccurrence, getExamStatus, isValidSchedule, shouldAutoOpenTimeBoard, timeBoardAutoKey,
+} from './utils/time.js';
 
 const BUILTIN_KEYS = new Set(BUILTIN_SAMPLES.map((s) => s.id));
 const SELECTED_KEY = 'exam.v3.selectedSample';
@@ -30,8 +33,25 @@ function defaultClientState() {
     version: 0,
     updatedAt: 0,
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
+    timeBoard: { ...DEFAULT_TIME_BOARD },
     hiddenBuiltins: [],
     customSamples: [],
+  };
+}
+
+function normalizeTimeBoard(raw) {
+  const base = { ...DEFAULT_TIME_BOARD };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const delay = Number(raw.delayMinutes);
+  return {
+    autoOpen: typeof raw.autoOpen === 'boolean' ? raw.autoOpen : base.autoOpen,
+    delayMinutes: Number.isInteger(delay)
+      ? Math.min(TIME_BOARD_LIMITS.MAX_DELAY_MINUTES, Math.max(TIME_BOARD_LIMITS.MIN_DELAY_MINUTES, delay))
+      : base.delayMinutes,
+    theme: raw.theme === 'light' ? 'light' : 'dark',
+    showCurrentTime: typeof raw.showCurrentTime === 'boolean' ? raw.showCurrentTime : base.showCurrentTime,
+    showSchedule: typeof raw.showSchedule === 'boolean' ? raw.showSchedule : base.showSchedule,
+    showProgress: typeof raw.showProgress === 'boolean' ? raw.showProgress : base.showProgress,
   };
 }
 
@@ -58,6 +78,7 @@ function normalizeClientState(raw) {
     version: Number.isFinite(Number(raw.version)) ? Number(raw.version) : 0,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
     presets: normalizePresets(raw.presets),
+    timeBoard: normalizeTimeBoard(raw.timeBoard),
     hiddenBuiltins: Array.isArray(raw.hiddenBuiltins)
       ? [...new Set(raw.hiddenBuiltins.filter((id) => typeof id === 'string' && BUILTIN_KEYS.has(id)))]
       : [],
@@ -108,6 +129,7 @@ export default function App() {
   const [confirmState, setConfirmState] = useState(null);
   const [toast, setToast] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
+  const [bigBoardOpen, setBigBoardOpen] = useState(false);
 
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -229,6 +251,7 @@ export default function App() {
 
   // --- Производные данные ---
   const presets = globalState.presets;
+  const timeBoard = globalState.timeBoard;
   const hiddenIds = globalState.hiddenBuiltins;
   const globalCustomSamples = globalState.customSamples;
 
@@ -272,7 +295,32 @@ export default function App() {
   }, [stateLoaded, selectedKey, selectedSample]);
 
   const examStatus = useMemo(() => getExamStatus(schedule, now), [schedule, now]);
+  const occurrence = useMemo(() => getExamOccurrence(schedule, now), [schedule, now]);
   const autoHideDisabled = settingsOpen || adminOpen || loginOpen || Boolean(confirmState);
+
+  // --- Автооткрытие большого экрана времени через delayMinutes после начала экзамена ---
+  useEffect(() => {
+    if (bigBoardOpen || settingsOpen || adminOpen || loginOpen || confirmState) return;
+    const alreadyKey = safeGet(STORAGE.TIME_BOARD_AUTO);
+    const decision = shouldAutoOpenTimeBoard({
+      schedule, now, settings: timeBoard, alreadyOpenedKey: alreadyKey,
+    });
+    if (decision.open && decision.key) {
+      safeSet(STORAGE.TIME_BOARD_AUTO, decision.key);
+      setBigBoardOpen(true);
+    }
+  }, [bigBoardOpen, settingsOpen, adminOpen, loginOpen, confirmState, schedule, now, timeBoard]);
+
+  // Если экран открыт (вручную или автоматически) и порог уже наступил,
+  // помечаем сессию, чтобы после закрытия не открыть его повторно.
+  useEffect(() => {
+    if (!bigBoardOpen) return;
+    if (examStatus.status !== 'running' || !occurrence || !schedule) return;
+    const threshold = occurrence.startAt + timeBoard.delayMinutes * 60 * 1000;
+    if (now < threshold) return;
+    const key = timeBoardAutoKey(occurrence, schedule, timeBoard.delayMinutes);
+    if (key && safeGet(STORAGE.TIME_BOARD_AUTO) !== key) safeSet(STORAGE.TIME_BOARD_AUTO, key);
+  }, [bigBoardOpen, examStatus.status, occurrence, now, timeBoard.delayMinutes, schedule]);
 
   // --- Действия ---
   const askConfirm = useCallback((options) => setConfirmState(options), []);
@@ -406,6 +454,18 @@ export default function App() {
     }
   }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
 
+  const handleSaveTimeBoard = useCallback(async (next) => {
+    try {
+      const token = getTokenOrThrow();
+      const nextState = await api.saveTimeBoard(next, token);
+      applyServerState(nextState);
+      notify('Настройки экрана времени сохранены', 'success');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) handleAuthError(err);
+      throw err;
+    }
+  }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
+
   const handleCheckUpdates = useCallback(async () => {
     try {
       const token = getTokenOrThrow();
@@ -465,6 +525,7 @@ export default function App() {
     setSchedule(null);
     setSelectedKey(null);
     setSettingsOpen(false);
+    setBigBoardOpen(false);
     notify('Таймер, выбранный бланк и рисунки на этом устройстве очищены', 'info');
   }, [notify]);
 
@@ -496,11 +557,17 @@ export default function App() {
       if (event.code === 'KeyF' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         if (fullscreenSupported) toggleFullscreen();
+        return;
+      }
+      if (event.code === 'KeyT' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        if (bigBoardOpen) setBigBoardOpen(false);
+        else setBigBoardOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, adminOpen, loginOpen, confirmState, fullscreenSupported, toggleFullscreen]);
+  }, [settingsOpen, adminOpen, loginOpen, confirmState, fullscreenSupported, toggleFullscreen, bigBoardOpen]);
 
   const waitingForState = !stateLoaded && selectedKey && selectedKey.startsWith('custom:');
 
@@ -522,6 +589,7 @@ export default function App() {
         onToggleFullscreen={toggleFullscreen}
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}
+        onOpenBigBoard={() => setBigBoardOpen(true)}
       />
 
       <main className={`main${selectedSample ? ' is-stage' : ' is-picker'}`}>
@@ -602,11 +670,25 @@ export default function App() {
         onDeleteCustom={handleDeleteCustom}
         presets={presets}
         onSavePresets={handleSavePresets}
+        timeBoard={timeBoard}
+        onSaveTimeBoard={handleSaveTimeBoard}
         askConfirm={askConfirm}
         serverError={!serverOnline}
         onCheckUpdates={handleCheckUpdates}
         onApplyUpdate={handleApplyUpdate}
         onUpdateStatus={handleUpdateStatus}
+      />
+
+      <BigTimePanel
+        open={bigBoardOpen}
+        now={now}
+        examStatus={examStatus}
+        schedule={schedule}
+        settings={timeBoard}
+        onClose={() => setBigBoardOpen(false)}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
+        fullscreenSupported={fullscreenSupported}
       />
 
       <ConfirmDialog

@@ -11,6 +11,7 @@ export const STORAGE = {
   STROKES_PREFIX: 'exam.v3.strokes.',
   STATE_CACHE: 'exam.v4.stateCache',
   ADMIN_TOKEN: 'exam.v4.adminToken',
+  TIME_BOARD_AUTO: 'exam.v4.timeBoardAuto',
 };
 
 // Ключи старых версий, которые больше не используются.
@@ -124,6 +125,7 @@ export function clearLegacyKeys() {
 export function clearLocalExamData() {
   safeRemove(STORAGE.SCHEDULE);
   safeRemove(STORAGE.SELECTED);
+  safeRemove(STORAGE.TIME_BOARD_AUTO);
   clearAllStrokes();
 }
 

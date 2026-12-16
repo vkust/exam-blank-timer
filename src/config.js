@@ -22,6 +22,21 @@ export const DEFAULT_PRESETS = [
   { id: 'preset-short', name: 'Срез знаний', minutes: 45 },
 ];
 
+// Глобальные настройки большого экрана времени (админка → «Экран времени»).
+export const DEFAULT_TIME_BOARD = {
+  autoOpen: true, // автоматически открывать экран времени после начала экзамена
+  delayMinutes: 2, // через сколько минут после начала экзамена открывать
+  theme: 'dark', // 'dark' — тёмный фон (по умолчанию), 'light' — светлый
+  showCurrentTime: true,
+  showSchedule: true,
+  showProgress: true,
+};
+
+export const TIME_BOARD_LIMITS = {
+  MIN_DELAY_MINUTES: 0,
+  MAX_DELAY_MINUTES: 180,
+};
+
 export const DRAWING = {
   // Толщина штриха как доля ширины изображения: три уровня для пера и ластика.
   PEN_WIDTHS: [0.002, 0.004, 0.007],

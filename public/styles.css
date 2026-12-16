@@ -222,12 +222,39 @@ button:disabled {
   border-bottom: 1px solid var(--border-soft);
 }
 
-.timer-line {
+.timer-open {
+  position: relative;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  padding: 4px 6px;
+  border-radius: 14px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.timer-open:hover {
+  background: var(--surface-2);
+}
+
+.timer-open-icon {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 8px;
+  color: var(--muted);
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.timer-open:hover .timer-open-icon {
+  color: var(--blue);
+  background: var(--surface);
 }
 
 .status-pill {
@@ -1850,6 +1877,426 @@ button:disabled {
   gap: 8px;
 }
 
+/* ---------- Экран времени на весь экран ---------- */
+
+.time-board {
+  position: fixed;
+  inset: 0;
+  z-index: 240;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(16px, 2.4vw, 36px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--tb-bg);
+  color: var(--tb-text);
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+  animation: fadeIn 0.25s ease-out;
+}
+
+.time-board.theme-dark {
+  --tb-bg: radial-gradient(circle at 50% 12%, #1e293b 0%, #0b1220 55%, #050814 100%);
+  --tb-text: #f8fafc;
+  --tb-muted: #94a3b8;
+  --tb-card: rgba(255, 255, 255, 0.06);
+  --tb-border: rgba(255, 255, 255, 0.13);
+  --tb-accent: #60a5fa;
+  --tb-accent-strong: #3b82f6;
+  --tb-danger: #fb7185;
+  --tb-warn: #fbbf24;
+  --tb-track: rgba(255, 255, 255, 0.12);
+  --tb-btn-bg: rgba(255, 255, 255, 0.08);
+  --tb-btn-hover: rgba(255, 255, 255, 0.16);
+  --tb-pill-bg: rgba(96, 165, 250, 0.16);
+  --tb-pill-text: #bfdbfe;
+}
+
+.time-board.theme-light {
+  --tb-bg: radial-gradient(circle at 50% 10%, #ffffff 0%, #f1f5f9 65%, #e2e8f0 100%);
+  --tb-text: #0f172a;
+  --tb-muted: #475569;
+  --tb-card: rgba(255, 255, 255, 0.88);
+  --tb-border: #cbd5e1;
+  --tb-accent: #2563eb;
+  --tb-accent-strong: #1d4ed8;
+  --tb-danger: #e11d48;
+  --tb-warn: #b45309;
+  --tb-track: #e2e8f0;
+  --tb-btn-bg: rgba(15, 23, 42, 0.06);
+  --tb-btn-hover: rgba(15, 23, 42, 0.12);
+  --tb-pill-bg: #dbeafe;
+  --tb-pill-text: #1d4ed8;
+}
+
+.tb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 12px;
+}
+
+.tb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: clamp(11px, 1.1vw, 15px);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--tb-muted);
+}
+
+.tb-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--tb-border);
+  border-radius: 14px;
+  background: var(--tb-btn-bg);
+  color: var(--tb-text);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.tb-btn:hover {
+  background: var(--tb-btn-hover);
+}
+
+.tb-btn:active {
+  transform: scale(0.96);
+}
+
+.tb-btn:focus-visible {
+  outline: 3px solid var(--tb-accent);
+  outline-offset: 2px;
+}
+
+.tb-btn-close {
+  border-color: transparent;
+  background: var(--tb-accent-strong);
+  color: #fff;
+  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.35);
+}
+
+.tb-btn-close:hover {
+  background: var(--tb-accent-strong);
+  filter: brightness(1.12);
+}
+
+.tb-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 2vh, 26px);
+  padding: clamp(10px, 3vh, 36px) 0;
+  text-align: center;
+}
+
+.tb-status {
+  display: inline-flex;
+  align-items: center;
+  padding: clamp(6px, 0.8vw, 12px) clamp(16px, 2vw, 26px);
+  border-radius: 999px;
+  background: var(--tb-btn-bg);
+  color: var(--tb-muted);
+  font-size: clamp(11px, 1.35vw, 20px);
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  line-height: 1.15;
+}
+
+.tb-status.is-running {
+  background: var(--tb-pill-bg);
+  color: var(--tb-pill-text);
+}
+
+.tb-status.is-waiting {
+  background: rgba(251, 191, 36, 0.16);
+  color: var(--tb-warn);
+}
+
+.tb-status.is-finished {
+  background: rgba(251, 113, 133, 0.16);
+  color: var(--tb-danger);
+}
+
+.tb-countdown {
+  font-size: clamp(3.3rem, 15.5vw, 16rem);
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+  color: var(--tb-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tb-countdown.is-running {
+  color: var(--tb-accent);
+}
+
+.tb-countdown.is-waiting {
+  color: var(--tb-warn);
+}
+
+.tb-countdown.is-finished {
+  color: var(--tb-danger);
+}
+
+.tb-countdown.is-urgent {
+  color: var(--tb-danger);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.tb-progress {
+  width: min(900px, 80vw);
+  height: clamp(8px, 1vw, 14px);
+  border-radius: 999px;
+  background: var(--tb-track);
+  overflow: hidden;
+}
+
+.tb-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tb-accent);
+  transition: width 0.5s linear;
+}
+
+.tb-progress.is-danger .tb-progress-fill {
+  background: var(--tb-danger);
+}
+
+.tb-info {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: clamp(10px, 1.4vw, 22px);
+  width: min(1100px, 92vw);
+  margin-top: clamp(4px, 1.5vh, 18px);
+}
+
+.tb-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 2vw, 28px);
+  padding: clamp(12px, 1.5vw, 24px) clamp(18px, 2.4vw, 40px);
+  border: 1px solid var(--tb-border);
+  border-radius: clamp(16px, 1.6vw, 26px);
+  background: var(--tb-card);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.tb-card-clock {
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: clamp(150px, 17vw, 260px);
+}
+
+.tb-label {
+  display: block;
+  font-size: clamp(9px, 0.95vw, 14px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tb-muted);
+}
+
+.tb-clock {
+  font-size: clamp(2.2rem, 5vw, 5rem);
+  font-weight: 800;
+  line-height: 1;
+  color: var(--tb-text);
+}
+
+.tb-schedule-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.tb-schedule-value {
+  font-size: clamp(1.6rem, 3.2vw, 3.2rem);
+  font-weight: 800;
+  line-height: 1;
+  color: var(--tb-text);
+}
+
+.tb-schedule-sep {
+  width: clamp(18px, 2.4vw, 40px);
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tb-border);
+}
+
+@media (max-width: 720px) {
+  .time-board {
+    padding: 14px;
+  }
+
+  .tb-btn {
+    width: 42px;
+    height: 42px;
+    padding: 0;
+  }
+
+  .tb-btn span {
+    display: none;
+  }
+
+  .tb-btn-close {
+    width: auto;
+    padding: 0 14px;
+  }
+
+  .tb-btn-close span {
+    display: inline;
+  }
+
+  .tb-info {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .tb-card-clock {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .tb-card-schedule {
+    justify-content: center;
+  }
+
+  .tb-schedule-sep {
+    width: 24px;
+  }
+}
+
+/* ---------- Вкладка «Экран времени» ---------- */
+
+.admin-settings-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.admin-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.admin-setting-row + .admin-setting-row {
+  border-top: 1px solid var(--border-soft);
+}
+
+.admin-setting-row.is-disabled .admin-setting-text {
+  opacity: 0.5;
+}
+
+.admin-setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.admin-setting-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.admin-setting-row .admin-minutes-field {
+  flex-shrink: 0;
+}
+
+.admin-delay-input {
+  width: 96px;
+}
+
+.theme-choices {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.theme-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.theme-choice:hover {
+  border-color: #93c5fd;
+}
+
+.theme-choice.is-active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+}
+
+.theme-swatch {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.15);
+}
+
+.theme-swatch-dark {
+  background: #0b1220;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.theme-swatch-light {
+  background: #f8fafc;
+}
+
 /* ---------- Вкладка «Обновления» ---------- */
 
 .form-note.is-success {
@@ -2091,10 +2538,11 @@ button:disabled {
     border: none;
   }
 
-  .timer-line {
+  .timer-open {
     align-items: flex-start;
     gap: 4px;
     width: auto;
+    padding: 2px 22px 2px 0;
   }
 
   .status-pill {

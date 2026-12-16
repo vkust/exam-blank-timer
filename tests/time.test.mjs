@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addMinutesToTime, buildTimeSchedule, formatDuration, formatMinutes,
-  formatTimeFromMinutes, getExamStatus, isValidSchedule, scheduleDurationMinutes,
-  splitMinutes, wrapDuration,
+  formatTimeFromMinutes, getExamOccurrence, getExamStatus, isValidSchedule,
+  scheduleDurationMinutes, shouldAutoOpenTimeBoard, splitMinutes, timeBoardAutoKey,
+  wrapDuration,
 } from '../src/utils/time.js';
 
 test('formatDuration выводит ЧЧ:ММ:СС с округлением вверх', () => {
@@ -106,6 +107,52 @@ test('ночной экзамен корректно считается посл
   const waitingEvening = getExamStatus(schedule, at(16, 22, 0));
   assert.equal(waitingEvening.status, 'waiting');
   assert.equal(waitingEvening.rem, 60 * 60 * 1000);
+});
+
+test('getExamOccurrence возвращает границы сессии, включая ночной переход', () => {
+  const schedule = { startMinutes: 10 * 60, endMinutes: 12 * 60 };
+  const occ = getExamOccurrence(schedule, new Date(2026, 11, 16, 11, 0).getTime());
+  assert.equal(occ.startAt, new Date(2026, 11, 16, 10, 0, 0, 0).getTime());
+  assert.equal(occ.endAt, new Date(2026, 11, 16, 12, 0, 0, 0).getTime());
+  assert.equal(getExamOccurrence(null, Date.now()), null);
+
+  const night = { startMinutes: 23 * 60, endMinutes: 60 };
+  const afterMidnight = getExamOccurrence(night, new Date(2026, 11, 17, 0, 30).getTime());
+  assert.equal(afterMidnight.startAt, new Date(2026, 11, 16, 23, 0, 0, 0).getTime());
+  assert.equal(afterMidnight.endAt, new Date(2026, 11, 17, 1, 0, 0, 0).getTime());
+});
+
+test('shouldAutoOpenTimeBoard: автооткрытие через 2 минуты после начала', () => {
+  const schedule = { startMinutes: 10 * 60, endMinutes: 12 * 60 };
+  const at = (h, m, s = 0) => new Date(2026, 11, 16, h, m, s, 0).getTime();
+  const settings = { autoOpen: true, delayMinutes: 2, theme: 'dark' };
+
+  assert.deepEqual(shouldAutoOpenTimeBoard({ schedule, now: at(9, 59, 30), settings }), { open: false, key: null });
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(10, 0, 30), settings }).open, false);
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(10, 1, 59), settings }).open, false);
+
+  const due = shouldAutoOpenTimeBoard({ schedule, now: at(10, 2, 0), settings });
+  assert.equal(due.open, true);
+  assert.ok(due.key);
+  const occ = getExamOccurrence(schedule, at(10, 2, 0));
+  assert.equal(due.key, timeBoardAutoKey(occ, schedule, 2));
+
+  // Повторно в той же сессии не открываем
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(10, 5, 0), settings, alreadyOpenedKey: due.key }).open, false);
+  // В следующей сессии (другой день) ключ другой
+  const nextDay = shouldAutoOpenTimeBoard({ schedule, now: new Date(2026, 11, 17, 10, 2, 0).getTime(), settings, alreadyOpenedKey: due.key });
+  assert.equal(nextDay.open, true);
+  assert.notEqual(nextDay.key, due.key);
+});
+
+test('shouldAutoOpenTimeBoard: выключено, нулевая задержка, завершённый экзамен', () => {
+  const schedule = { startMinutes: 10 * 60, endMinutes: 12 * 60 };
+  const at = (h, m, s = 0) => new Date(2026, 11, 16, h, m, s, 0).getTime();
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(10, 5), settings: { autoOpen: false, delayMinutes: 2 } }).open, false);
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(10, 0, 0), settings: { autoOpen: true, delayMinutes: 0 } }).open, true);
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(12, 30), settings: { autoOpen: true, delayMinutes: 2 } }).open, false);
+  assert.equal(shouldAutoOpenTimeBoard({ schedule, now: at(9, 30), settings: { autoOpen: true, delayMinutes: 2 } }).open, false);
+  assert.equal(shouldAutoOpenTimeBoard({ schedule: null, now: at(10, 30), settings: { autoOpen: true, delayMinutes: 2 } }).open, false);
 });
 
 test('rem положителен и не превышает сутки', () => {

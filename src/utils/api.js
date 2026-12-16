@@ -70,6 +70,9 @@ export const api = {
   saveHidden(hiddenBuiltins, token) {
     return request('admin/hidden', { method: 'PUT', body: { hiddenBuiltins }, token });
   },
+  saveTimeBoard(timeBoard, token) {
+    return request('admin/time-board', { method: 'PUT', body: { timeBoard }, token });
+  },
   async uploadSample({ blob, label, width, height }, token) {
     return request('admin/samples', {
       method: 'POST',

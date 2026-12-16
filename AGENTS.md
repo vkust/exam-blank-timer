@@ -6,7 +6,7 @@
 
 ## Что это за проект
 
-Веб-приложение для проведения экзамена в аудитории: показывает бланки ЕГЭ / итогового сочинения, таймер экзамена, позволяет рисовать поверх бланка (перо, ластик, цвета, толщина, отмена/повтор) и экспортировать результат в PNG. Есть админ-панель с паролем для управления бланками, пресетами длительности и обновлениями по релизам GitHub.
+Веб-приложение для проведения экзамена в аудитории: показывает бланки ЕГЭ / итогового сочинения, таймер экзамена, большой экран времени на весь экран (автооткрытие через 2 минуты после начала экзамена, по умолчанию на тёмном фоне), позволяет рисовать поверх бланка (перо, ластик, цвета, толщина, отмена/повтор) и экспортировать результат в PNG. Есть админ-панель с паролем для управления бланками, пресетами длительности, настройками экрана времени и обновлениями по релизам GitHub.
 
 Стек:
 - клиент: React 19 + JSX, сборка `esbuild` в один IIFE `dist/app.js`; свои CSS-стили без Tailwind и без внешних CDN; системные шрифты;
@@ -41,20 +41,22 @@ public/
 src/
   main.jsx                    # createRoot, ErrorBoundary, регистрация SW
   App.jsx                     # глобальное состояние (SSE), локальный таймер, админ-авторизация, загрузка файлов
-  config.js                   # BUILTIN_SAMPLES, DEFAULT_PRESETS, DRAWING (ширины, цвета), LIMITS, LABELS
+  config.js                   # BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, DRAWING, LIMITS, LABELS
   components/
-    Sidebar.jsx               # часы, карточка времени, статус/таймер, кнопки сброса/админки/fullscreen
+    BigTimePanel.jsx          # полноэкранный экран времени (статус → таймер → прогресс → часы → начало/окончание)
+    Sidebar.jsx               # часы, карточка времени, статус/таймер (клик — открыть BigTimePanel), сброс/админка/fullscreen
     Stage.jsx                 # показ бланка, ResizeObserver-подгонка, история штрихов, экспорт PNG, автоскрытие дока
     DrawingCanvas.jsx         # Pointer Events, сглаженные штрихи, курсор-круг, DPR
     Toolbar.jsx               # док просмотра и док рисования
     SamplePicker.jsx          # экран выбора бланков, drag&drop
     TimeSettingsModal.jsx     # локальное время экзамена (без даты), пресеты, «Начать сейчас»
     WheelPicker.jsx           # колесо выбора с клавиатурой и защитой от гонок
-    AdminPanel.jsx            # вкладки: Образцы / Пресеты экзамена / Обновления
+    AdminPanel.jsx            # вкладки: Образцы / Пресеты экзамена / Экран времени / Обновления
     AdminLoginModal.jsx       # ввод пароля админки
     Modal.jsx, ConfirmDialog.jsx, ErrorBoundary.jsx, Icons.jsx
   utils/
-    time.js                   # чистые функции: buildTimeSchedule, getExamStatus, formatDuration...
+    time.js                   # чистые функции: buildTimeSchedule, getExamStatus, getExamOccurrence,
+                              # shouldAutoOpenTimeBoard, timeBoardAutoKey, formatDuration...
     drawing.js                # нормализация/отрисовка штрихов, exportCompositePng
     api.js                    # HTTP-клиент к /api/*, ApiError
     storage.js                # безопасный localStorage, ключи, кэш состояния, токен
@@ -72,19 +74,20 @@ tests/time.test.mjs
 ## Модель данных (важно!)
 
 **Глобально на сервере** (`DATA_DIR`, по умолчанию `server-data/`):
-- `state.json`: `{ version, updatedAt, presets, hiddenBuiltins, customSamples }` — только бланки и пресеты. **Расписания экзамена здесь нет и быть не должно.**
+- `state.json`: `{ version, updatedAt, presets, timeBoard, hiddenBuiltins, customSamples }` — бланки, пресеты и настройки экрана времени. `timeBoard`: `{ autoOpen, delayMinutes, theme, showCurrentTime, showSchedule, showProgress }` (по умолчанию `autoOpen: true`, `delayMinutes: 2`, `theme: 'dark'`, все `show*: true`). **Расписания экзамена здесь нет и быть не должно.**
 - `uploads/<id>` — загруженные изображения; метаданные (`id`, `label`, `width`, `height`, `size`, `mime`, `createdAt`) в `state.json`; публичный URL — `api/uploads/<id>`.
 - `installed-release.json` — сведения об установленном релизе (`tag`, `version`, `name`, `installedAt`, `repo`).
 - `update-status.json` — результат последнего обновления (`lastUpdate`), переживает перезапуск сервера.
 
 **Локально в браузере** (у каждого устройства своё):
 - `exam.v4.schedule` — время экзамена `{ startMinutes, endMinutes }` (время суток, без даты; ночной переход поддерживается);
+- `exam.v4.timeBoardAuto` — ключ сессии, в которой большой экран времени уже автооткрывался (чтобы не открывать повторно после закрытия; сбрасывается при сбросе таймера);
 - `exam.v3.selectedSample` — выбранный бланк (`builtin:<id>` или `custom:<id>`);
 - `exam.v3.strokes.<ключ>` — черновик рисунка (нормализованные координаты [0..1] и толщина как доля ширины);
 - `exam.v4.stateCache` — кэш последнего глобального состояния для офлайна;
 - `exam.v4.adminToken` — `{ token, expiresAt }`.
 
-Требование продукта: **глобально синхронизируются только бланки и пресеты; время экзамена у каждого устройства своё**. Не добавляйте расписание обратно на сервер.
+Требования продукта: **глобально синхронизируются бланки, пресеты и настройки экрана времени; время экзамена у каждого устройства своё**. Не добавляйте расписание обратно на сервер. Настройки экрана времени (`timeBoard`) — глобальные (админка → «Экран времени»), а факт автооткрытия — локальный для каждого устройства.
 
 ## API (все ответы JSON, ошибки `{ error }`)
 
@@ -94,6 +97,7 @@ tests/time.test.mjs
 - `POST /api/admin/login` `{ password }` → `{ token, expiresAt }` (HMAC-SHA256, TTL 12 ч, rate limit 10 попыток / 5 мин на IP).
 - Защищённые (`Authorization: Bearer <token>`):
   - `PUT /api/admin/presets` `{ presets }`
+  - `PUT /api/admin/time-board` `{ timeBoard }` — строгая валидация: `autoOpen/show*` boolean, `delayMinutes` целое 0..180, `theme` `'dark'|'light'`
   - `PUT /api/admin/hidden` `{ hiddenBuiltins }`
   - `POST /api/admin/samples` (сырые байты изображения; заголовки `X-File-Label`, `X-Image-Width`, `X-Image-Height`; проверка сигнатуры JPEG/PNG/WebP/GIF, лимит 30 МБ)
   - `PATCH /api/admin/samples/:id` `{ label }`
@@ -103,6 +107,15 @@ tests/time.test.mjs
   - `GET /api/admin/update/status` — `{ running, phase, log, error, lastUpdate, current }`.
 
 Мутации состояния сериализуются очередью и сохраняются атомарно (tmp + rename), после чего рассылается SSE.
+
+## Большой экран времени
+
+- Компонент `src/components/BigTimePanel.jsx` (портал в `body`, `position: fixed; inset: 0`, `z-index: 240`, `role="dialog"`). Тема: `.theme-dark` (по умолчанию) / `.theme-light`.
+- Иерархия элементов по важности: статус (pill) → оставшееся время (крупнейший `HH:MM:SS`) → прогресс-бар → текущее время `HH:MM` → начало и окончание. За ≤5 минут до конца таймер получает класс `is-urgent` (пульсация). Состав регулируется `showCurrentTime`, `showSchedule`, `showProgress`.
+- Логика в `src/utils/time.js`: `getExamOccurrence(schedule, now)` возвращает `{ startAt, endAt }` текущей/сегодняшней сессии (для ночного экзамена после полуночи — вчерашнюю), `timeBoardAutoKey(...)`, `shouldAutoOpenTimeBoard({ schedule, now, settings, alreadyOpenedKey })`.
+- В `App.jsx`: эффект автооткрытия срабатывает, когда `status === 'running'`, `now >= occurrence.startAt + delayMinutes*60000`, ключ сессии ещё не сохранён и не открыты модалки/админка; ключ пишется в `localStorage.exam.v4.timeBoardAuto`. Пока панель открыта и порог наступил, ключ тоже фиксируется, чтобы после закрытия не открывать её повторно. Если пользователь открыл панель вручную до порога и закрыл до него — автооткрытие в срок сработает; если после порога — нет.
+- Ручное открытие: клик по таймеру в `Sidebar` (`button.timer-open`) или клавиша `T`; закрытие: кнопка «Вернуться», `Esc` (capture-listener в `BigTimePanel`), повторное `T`. Внутри панели есть кнопка браузерного fullscreen (если поддерживается).
+- Админка, вкладка «Экран времени»: черновик настроек, переключатели, задержка 0–180, выбор темы, кнопка «Значения по умолчанию», сохранение через `PUT /api/admin/time-board` (нужен токен), inline-ошибки, защита от закрытия с несохранёнными изменениями. SSE-обновление `state` применяет новые настройки у всех клиентов, включая уже открытый экран времени.
 
 ## Система обновлений (по релизам GitHub)
 
@@ -137,7 +150,7 @@ tests/time.test.mjs
 3. **Доступность:** подписи `aria-label`/`title` у иконочных кнопок, закрытие модалок по `Esc` (через `Modal.jsx` со стеком), видимый фокус.
 4. **Хранилище:** только через `src/utils/storage.js` (try/catch) и `src/utils/api.js`. Не использовать `localStorage.clear()`.
 5. **Рисунок:** не ломать нормализованные координаты и ширину-долю; изменения размера/fullscreen не должны терять штрихи; экспорт рисует штрихи на отдельном overlay-канвасе (ластик не должен вырезать изображение).
-6. **Таймер:** функции в `src/utils/time.js` чистые и покрыты тестами; локальное расписание валидируется `isValidSchedule`.
+6. **Таймер и экран времени:** функции в `src/utils/time.js` чистые и покрыты тестами; локальное расписание валидируется `isValidSchedule`; глобальные настройки `timeBoard` валидируются на сервере (`sanitizeTimeBoard`); не ломать ручное открытие/закрытие и однократность автооткрытия.
 7. **Секреты:** пароль админки только на сервере (`ADMIN_PASSWORD`), в клиент не попадает; не логировать пароли/токены; новые админские эндпоинты обязаны вызывать `requireAdmin`.
 8. **Service worker:** `scripts/build.mjs` исключает из кэширования пути `/api/` и `sw.js`; при добавлении новых API-путей сохраняйте это правило.
 9. **Файлы, которые нельзя удалять автоматически:** `server-data/` (настройки и загруженные бланки пользователей), `.env`.

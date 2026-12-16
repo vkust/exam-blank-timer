@@ -33,6 +33,9 @@ export const IconFullscreen = (p) => (
 export const IconFullscreenExit = (p) => (
   <Svg {...p}><path d="M8 4v4H4M16 4v4h4M8 20v-4H4M16 20v-4h4" /></Svg>
 );
+export const IconExpand = (p) => (
+  <Svg {...p}><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></Svg>
+);
 export const IconPen = (p) => (
   <Svg strokeWidth={2.2} {...p}>
     <path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />

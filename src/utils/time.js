@@ -85,6 +85,62 @@ export function scheduleDurationMinutes(schedule) {
 }
 
 /**
+ * Текущая (или ближайшая сегодняшняя) сессия экзамена: абсолютные метки начала и окончания.
+ * Для ночного экзамена после полуночи возвращает сессию, начавшуюся вчера.
+ */
+export function getExamOccurrence(schedule, now) {
+  if (!isValidSchedule(schedule)) return null;
+  const nowDate = new Date(now);
+  const y = nowDate.getFullYear();
+  const mo = nowDate.getMonth();
+  const d = nowDate.getDate();
+  const { startMinutes, endMinutes } = schedule;
+  const sH = Math.floor(startMinutes / 60);
+  const sM = startMinutes % 60;
+  const eH = Math.floor(endMinutes / 60);
+  const eM = endMinutes % 60;
+  const makeDate = (dayOffset, h, m) => new Date(y, mo, d + dayOffset, h, m, 0, 0).getTime();
+
+  const overnight = endMinutes < startMinutes;
+  if (overnight) {
+    const yStart = makeDate(-1, sH, sM);
+    const yEnd = makeDate(0, eH, eM);
+    if (now >= yStart && now < yEnd) {
+      return { startAt: yStart, endAt: yEnd };
+    }
+  }
+  const startAt = makeDate(0, sH, sM);
+  let endAt = makeDate(0, eH, eM);
+  if (endAt <= startAt) endAt = makeDate(1, eH, eM);
+  return { startAt, endAt };
+}
+
+/** Ключ сессии для однократного автооткрытия большого экрана времени. */
+export function timeBoardAutoKey(occurrence, schedule, delayMinutes) {
+  if (!occurrence || !isValidSchedule(schedule)) return null;
+  return `${occurrence.startAt}:${schedule.startMinutes}:${schedule.endMinutes}:${Math.max(0, Number(delayMinutes) || 0)}`;
+}
+
+/**
+ * Нужно ли автоматически открыть большой экран времени.
+ * Возвращает { open, key }: key нужно сохранить, чтобы не открывать повторно в этой же сессии.
+ */
+export function shouldAutoOpenTimeBoard({ schedule, now, settings, alreadyOpenedKey = null }) {
+  if (!settings || !settings.autoOpen || !isValidSchedule(schedule)) {
+    return { open: false, key: null };
+  }
+  const status = getExamStatus(schedule, now);
+  if (status.status !== 'running') return { open: false, key: null };
+  const occurrence = getExamOccurrence(schedule, now);
+  if (!occurrence) return { open: false, key: null };
+  const delay = Math.max(0, Math.min(24 * 60, Number(settings.delayMinutes) || 0));
+  if (now < occurrence.startAt + delay * MINUTE_MS) return { open: false, key: null };
+  const key = timeBoardAutoKey(occurrence, schedule, delay);
+  if (alreadyOpenedKey && alreadyOpenedKey === key) return { open: false, key: null };
+  return { open: true, key };
+}
+
+/**
  * Статус экзамена на момент now (timestamp, мс).
  * Расписание повторяется каждый день; ночной экзамен (окончание раньше начала)
  * корректно определяется и после полуночи.

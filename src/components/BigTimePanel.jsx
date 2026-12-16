@@ -9,7 +9,7 @@ import { formatDuration, formatTimeFromMinutes } from '../utils/time.js';
 const STATUS_TEXT = {
   idle: LABELS.STATUS_IDLE,
   waiting: LABELS.STATUS_WAITING,
-  running: LABELS.STATUS_RUNNING,
+  running: 'До окончания экзамена осталось',
   finished: LABELS.STATUS_FINISHED,
 };
 
@@ -80,9 +80,8 @@ export default function BigTimePanel({
       tabIndex={-1}
     >
       <header className="tb-header">
-        <div className="tb-brand">
-          <IconClock size={20} />
-          <span>Экзамен · время</span>
+        <div className="tb-brand" aria-hidden="true">
+          <IconClock size={34} />
         </div>
         <div className="tb-controls">
           {fullscreenSupported && (

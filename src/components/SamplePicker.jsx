@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { IconUpload, IconImage } from './Icons.jsx';
+import SampleThumbnail from './SampleThumbnail.jsx';
 import { LABELS } from '../config.js';
 
 function SampleCard({ sample, onSelect }) {
@@ -11,7 +12,7 @@ function SampleCard({ sample, onSelect }) {
       aria-label={`Открыть образец: ${sample.label}`}
     >
       <span className="sample-thumb">
-        <img src={sample.src} alt="" loading="lazy" draggable={false} />
+        <SampleThumbnail sample={sample} />
       </span>
       <span className="sample-label">{sample.label}</span>
     </button>
@@ -58,7 +59,7 @@ export default function SamplePicker({ builtinSamples, customSamples, onSelect, 
         <header className="picker-header">
           <h1>{isEmpty ? 'Добавьте первый бланк' : LABELS.ADD_SAMPLE}</h1>
           <p className="picker-subtitle">
-            Выберите готовый бланк, загрузите свой файл или перетащите изображения в окно.
+            Выберите готовый бланк, загрузите свой файл (изображение или PDF) или перетащите файлы в окно.
           </p>
         </header>
 

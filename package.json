@@ -1,6 +1,6 @@
 {
   "name": "exam-blank-timer",
-  "version": "4.3.1",
+  "version": "4.4.0",
   "private": true,
   "description": "Бланки ЕГЭ/итогового сочинения с таймером экзамена, рисованием и общими настройками на сервере",
   "type": "module",
@@ -16,6 +16,7 @@
     "test": "node --test tests/time.test.mjs"
   },
   "dependencies": {
+    "pdfjs-dist": "^4.10.38",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

@@ -25,7 +25,7 @@ if (!process.env.ADMIN_PASSWORD) {
 
 const BUILTIN_IDS = new Set(BUILTIN_SAMPLES.map((s) => s.id));
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
-const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 45 * 1024 * 1024;
 
 const tokenSecret = crypto.createHash('sha256')
   .update(`exam-admin-token:${ADMIN_PASSWORD}:${process.env.SESSION_SECRET || ''}`)
@@ -46,8 +46,54 @@ function defaultState() {
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     timeBoard: { ...DEFAULT_TIME_BOARD },
     hiddenBuiltins: [],
+    builtinEdits: {},
     customSamples: [],
   };
+}
+
+function roundCropValue(value) {
+  return Math.round(value * 10000) / 10000;
+}
+
+function sanitizeBuiltinEdit(raw, { strict = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cropRaw = raw.crop;
+  if (!cropRaw || typeof cropRaw !== 'object' || Array.isArray(cropRaw)) return null;
+  const x = Number(cropRaw.x);
+  const y = Number(cropRaw.y);
+  const width = Number(cropRaw.width);
+  const height = Number(cropRaw.height);
+  const validCrop = [x, y, width, height].every(Number.isFinite)
+    && x >= 0 && y >= 0 && width > 0 && height > 0
+    && width <= 1 && height <= 1
+    && x + width <= 1.0001 && y + height <= 1.0001;
+  if (!validCrop) return null;
+  const scaleNum = raw.scale === undefined ? 1 : Number(raw.scale);
+  const validScale = Number.isFinite(scaleNum) && scaleNum >= 0.25 && scaleNum <= 4;
+  if (!validScale) {
+    if (strict) return null;
+  }
+  const scale = validScale ? Math.round(scaleNum * 100) / 100 : 1;
+  return {
+    crop: {
+      x: roundCropValue(Math.min(x, 1)),
+      y: roundCropValue(Math.min(y, 1)),
+      width: roundCropValue(Math.min(width, 1 - Math.min(x, 1))),
+      height: roundCropValue(Math.min(height, 1 - Math.min(y, 1))),
+    },
+    scale,
+  };
+}
+
+function sanitizeBuiltinEdits(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, edit] of Object.entries(raw)) {
+    if (!BUILTIN_IDS.has(id)) continue;
+    const clean = sanitizeBuiltinEdit(edit);
+    if (clean) out[id] = clean;
+  }
+  return out;
 }
 
 function sanitizeTimeBoard(raw, { strict = false } = {}) {
@@ -102,6 +148,7 @@ function sanitizeStoredState(raw) {
   // Время экзамена хранится локально в каждом браузере и на сервер не попадает.
   const presets = sanitizePresets(raw.presets) ?? base.presets;
   const timeBoard = sanitizeTimeBoard(raw.timeBoard) ?? base.timeBoard;
+  const builtinEdits = sanitizeBuiltinEdits(raw.builtinEdits);
   const hiddenBuiltins = Array.isArray(raw.hiddenBuiltins)
     ? [...new Set(raw.hiddenBuiltins.filter((id) => BUILTIN_IDS.has(id)))]
     : [];
@@ -125,6 +172,7 @@ function sanitizeStoredState(raw) {
     presets,
     timeBoard,
     hiddenBuiltins,
+    builtinEdits,
     customSamples,
   };
 }
@@ -156,12 +204,14 @@ function publicState() {
     presets: state.presets,
     timeBoard: state.timeBoard,
     hiddenBuiltins: state.hiddenBuiltins,
+    builtinEdits: state.builtinEdits || {},
     customSamples: state.customSamples.map((s) => ({
       id: s.id,
       label: s.label,
       width: s.width,
       height: s.height,
       size: s.size,
+      mime: s.mime || 'image/jpeg',
       createdAt: s.createdAt,
       url: `api/uploads/${s.id}`,
     })),
@@ -353,7 +403,8 @@ async function readJson(req) {
   }
 }
 
-function detectImageMime(buf) {
+function detectFileMime(buf) {
+  if (buf.length >= 5 && buf.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
     && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return 'image/png';
@@ -473,6 +524,27 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const builtinEditMatch = /^\/api\/admin\/builtin-edits\/([a-z0-9-]+)$/i.exec(pathname);
+  if (builtinEditMatch && method === 'PUT') {
+    if (!requireAdmin(req, res)) return;
+    const id = builtinEditMatch[1];
+    if (!BUILTIN_IDS.has(id)) throw new HttpError(404, 'Встроенный бланк не найден');
+    const body = await readJson(req);
+    let cleanEdit = null;
+    if (body.edit != null) {
+      cleanEdit = sanitizeBuiltinEdit(body.edit, { strict: true });
+      if (!cleanEdit) throw new HttpError(400, 'Некорректные параметры кадрирования или масштаба');
+    }
+    const next = await mutate((draft) => {
+      const edits = { ...(draft.builtinEdits || {}) };
+      if (cleanEdit) edits[id] = cleanEdit;
+      else delete edits[id];
+      draft.builtinEdits = edits;
+    });
+    sendJson(res, 200, next);
+    return;
+  }
+
   if (pathname === '/api/admin/time-board' && method === 'PUT') {
     if (!requireAdmin(req, res)) return;
     const body = await readJson(req);
@@ -497,8 +569,8 @@ async function handleApi(req, res, url) {
     if (!requireAdmin(req, res)) return;
     const buf = await readBody(req, MAX_UPLOAD_BYTES);
     if (buf.length === 0) throw new HttpError(400, 'Пустой файл');
-    const mime = detectImageMime(buf);
-    if (!mime) throw new HttpError(415, 'Поддерживаются только изображения JPG, PNG, WebP или GIF');
+    const mime = detectFileMime(buf);
+    if (!mime) throw new HttpError(415, 'Поддерживаются изображения JPG, PNG, WebP, GIF и документы PDF');
     const id = `f-${crypto.randomUUID()}`;
     const label = decodeHeader(req.headers['x-file-label'], 'Без названия');
     const width = parseIntParam(req.headers['x-image-width'], 1, 50000);

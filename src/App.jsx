@@ -19,7 +19,8 @@ import {
   loadLocalSchedule, saveLocalSchedule,
 } from './utils/storage.js';
 import { api, ApiError } from './utils/api.js';
-import { processImageFile } from './utils/image.js';
+import { processUploadFile } from './utils/image.js';
+import { normalizeBuiltinEdit } from './utils/samples.js';
 import {
   getExamOccurrence, getExamStatus, isValidSchedule, shouldAutoOpenTimeBoard, timeBoardAutoKey,
 } from './utils/time.js';
@@ -35,8 +36,20 @@ function defaultClientState() {
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     timeBoard: { ...DEFAULT_TIME_BOARD },
     hiddenBuiltins: [],
+    builtinEdits: {},
     customSamples: [],
   };
+}
+
+function normalizeBuiltinEdits(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, edit] of Object.entries(raw)) {
+    if (!BUILTIN_KEYS.has(id)) continue;
+    const clean = normalizeBuiltinEdit(edit);
+    if (clean) out[id] = clean;
+  }
+  return out;
 }
 
 function normalizeTimeBoard(raw) {
@@ -82,6 +95,7 @@ function normalizeClientState(raw) {
     hiddenBuiltins: Array.isArray(raw.hiddenBuiltins)
       ? [...new Set(raw.hiddenBuiltins.filter((id) => typeof id === 'string' && BUILTIN_KEYS.has(id)))]
       : [],
+    builtinEdits: normalizeBuiltinEdits(raw.builtinEdits),
     customSamples: Array.isArray(raw.customSamples)
       ? raw.customSamples
         .filter((s) => s && typeof s.id === 'string' && typeof s.url === 'string')
@@ -89,6 +103,7 @@ function normalizeClientState(raw) {
           id: s.id,
           label: typeof s.label === 'string' && s.label.trim() ? s.label : 'Без названия',
           url: s.url,
+          mime: typeof s.mime === 'string' && s.mime ? s.mime : (/\.pdf(?:[?#]|$)/i.test(s.url) ? 'application/pdf' : 'image/jpeg'),
           size: Number(s.size) || 0,
           width: Number(s.width) || 0,
           height: Number(s.height) || 0,
@@ -255,11 +270,16 @@ export default function App() {
   const hiddenIds = globalState.hiddenBuiltins;
   const globalCustomSamples = globalState.customSamples;
 
+  const builtinEdits = globalState.builtinEdits;
   const builtinAll = useMemo(
     () => BUILTIN_SAMPLES.map((s) => ({
-      ...s, key: `builtin:${s.id}`, src: s.file, type: 'builtin',
+      ...s,
+      key: `builtin:${s.id}`,
+      src: s.file,
+      type: 'builtin',
+      edit: builtinEdits?.[s.id] || null,
     })),
-    [],
+    [builtinEdits],
   );
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const visibleBuiltins = useMemo(
@@ -274,6 +294,7 @@ export default function App() {
       label: c.label,
       group: 'Мои файлы',
       src: c.url,
+      mime: c.mime,
       size: c.size,
       width: c.width,
       height: c.height,
@@ -336,7 +357,7 @@ export default function App() {
 
     for (const file of files) {
       try {
-        const processed = await processImageFile(file);
+        const processed = await processUploadFile(file);
         const label = labelFromFileName(file.name);
         const nextState = await api.uploadSample({
           blob: processed.blob, label, width: processed.width, height: processed.height,
@@ -450,6 +471,18 @@ export default function App() {
       notify('Пресеты сохранены', 'success');
     } catch (err) {
       handleAuthError(err);
+      throw err;
+    }
+  }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
+
+  const handleSaveBuiltinEdit = useCallback(async (id, edit) => {
+    try {
+      const token = getTokenOrThrow();
+      const next = await api.saveBuiltinEdit(id, edit, token);
+      applyServerState(next);
+      notify(edit ? 'Бланк отредактирован' : 'Правки бланка сброшены', 'success');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) handleAuthError(err);
       throw err;
     }
   }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
@@ -629,7 +662,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,application/pdf,.pdf"
         multiple
         className="visually-hidden"
         tabIndex={-1}
@@ -672,6 +705,7 @@ export default function App() {
         onSavePresets={handleSavePresets}
         timeBoard={timeBoard}
         onSaveTimeBoard={handleSaveTimeBoard}
+        onSaveBuiltinEdit={handleSaveBuiltinEdit}
         askConfirm={askConfirm}
         serverError={!serverOnline}
         onCheckUpdates={handleCheckUpdates}

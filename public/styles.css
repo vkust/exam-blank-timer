@@ -1941,11 +1941,10 @@ button:disabled {
 .tb-brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: clamp(11px, 1.1vw, 15px);
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
   color: var(--tb-muted);
 }
 
@@ -1968,8 +1967,16 @@ button:disabled {
   color: var(--tb-text);
   font-size: 13px;
   font-weight: 700;
+  line-height: 1;
+  text-align: center;
   white-space: nowrap;
   transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.tb-btn > span {
+  display: inline-block;
+  text-align: center;
+  line-height: 1;
 }
 
 .tb-btn:hover {
@@ -2012,6 +2019,8 @@ button:disabled {
 .tb-status {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  max-width: 100%;
   padding: clamp(6px, 0.8vw, 12px) clamp(16px, 2vw, 26px);
   border-radius: 999px;
   background: var(--tb-btn-bg);
@@ -2020,7 +2029,8 @@ button:disabled {
   font-weight: 800;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-  line-height: 1.15;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .tb-status.is-running {
@@ -2154,6 +2164,11 @@ button:disabled {
 @media (max-width: 720px) {
   .time-board {
     padding: 14px;
+  }
+
+  .tb-brand {
+    width: 42px;
+    height: 42px;
   }
 
   .tb-btn {
@@ -2291,6 +2306,294 @@ button:disabled {
 
 .theme-swatch-light {
   background: #f8fafc;
+}
+
+/* ---------- PDF, превью и редактор встроенных бланков ---------- */
+
+.thumb-loading {
+  display: block;
+  background: var(--surface-2);
+}
+
+.thumb-pdf-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fee2e2;
+  color: #b91c1c;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.sample-thumb .thumb-loading,
+.sample-thumb .thumb-pdf-fallback {
+  width: 100%;
+  height: 100%;
+}
+
+.admin-thumb.thumb-pdf-fallback,
+.admin-thumb.thumb-loading {
+  display: flex;
+}
+
+.pdf-pager {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 46;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: var(--shadow-md);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.pdf-pager-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  background: var(--surface-2);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.pdf-pager-btn:hover:not(:disabled) {
+  background: var(--blue);
+  color: #fff;
+}
+
+.pdf-pager-btn:disabled {
+  opacity: 0.35;
+}
+
+.pdf-pager-label {
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.editor-modal {
+  max-width: 980px;
+}
+
+.editor-modal .modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.editor-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(260px, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.editor-preview {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.crop-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
+  line-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.crop-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 54vh;
+  width: auto;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.crop-rect {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--blue);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.55);
+  cursor: move;
+  touch-action: none;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--blue);
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  touch-action: none;
+}
+
+.crop-handle-nw { left: 0; top: 0; cursor: nwse-resize; }
+.crop-handle-ne { right: 0; top: 0; cursor: nesw-resize; }
+.crop-handle-sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.crop-handle-se { right: 0; bottom: 0; cursor: nwse-resize; }
+
+.editor-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: center;
+}
+
+.editor-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.editor-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.editor-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.editor-block-head .field-label {
+  margin: 0;
+}
+
+.editor-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.editor-field .input {
+  height: 36px;
+  padding: 0 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.editor-scale-value {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.editor-range {
+  width: 100%;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+
+.editor-range:disabled {
+  opacity: 0.5;
+}
+
+.editor-range-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -4px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.editor-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.editor-summary strong {
+  color: var(--text);
+}
+
+.editor-actions {
+  align-items: center;
+}
+
+.editor-actions-spacer {
+  flex: 1;
+}
+
+.editor-modal .modal-actions .btn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 820px) {
+  .editor-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .crop-stage img {
+    max-height: 42vh;
+  }
+}
+
+@media (max-width: 640px) {
+  .pdf-pager {
+    top: 8px;
+    right: 10px;
+  }
+
+  .editor-modal .modal-actions {
+    flex-wrap: wrap;
+  }
+
+  .editor-actions-spacer {
+    display: none;
+  }
 }
 
 /* ---------- Вкладка «Обновления» ---------- */

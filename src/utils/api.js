@@ -73,6 +73,11 @@ export const api = {
   saveTimeBoard(timeBoard, token) {
     return request('admin/time-board', { method: 'PUT', body: { timeBoard }, token });
   },
+  saveBuiltinEdit(id, edit, token) {
+    return request(`admin/builtin-edits/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: { edit }, token,
+    });
+  },
   async uploadSample({ blob, label, width, height }, token) {
     return request('admin/samples', {
       method: 'POST',

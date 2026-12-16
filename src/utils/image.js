@@ -26,15 +26,28 @@ function canvasToBlob(canvas, type, quality) {
 }
 
 /**
- * Проверяет и при необходимости сжимает загруженный файл:
- * длинная сторона <= MAX_IMAGE_SIDE, большие файлы перекодируются в JPEG.
+ * Проверяет загруженный файл (изображение или PDF) и при необходимости сжимает изображение:
+ * длинная сторона <= MAX_IMAGE_SIDE, большие изображения перекодируются в JPEG.
+ * PDF сохраняется как есть после проверки сигнатуры %PDF-.
  */
-export async function processImageFile(file) {
+export async function processUploadFile(file) {
   if (!file) throw new Error('Файл не выбран');
-  const typeOk = file.type ? file.type.startsWith('image/') : /\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name || '');
-  if (!typeOk) throw new Error(`Файл «${file.name}» не является изображением`);
+  const fileName = file.name || '';
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(fileName);
+  if (isPdf) {
+    if (file.size > LIMITS.MAX_UPLOAD_BYTES) {
+      throw new Error(`Файл «${fileName}» слишком большой (максимум ${formatBytes(LIMITS.MAX_UPLOAD_BYTES)})`);
+    }
+    const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+    const magicOk = head.length >= 5
+      && head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46 && head[4] === 0x2d;
+    if (!magicOk) throw new Error(`Файл «${fileName}» не является корректным PDF`);
+    return { blob: file, width: null, height: null, mime: 'application/pdf' };
+  }
+  const typeOk = file.type ? file.type.startsWith('image/') : /\.(jpe?g|png|webp|gif|bmp)$/i.test(fileName);
+  if (!typeOk) throw new Error(`Файл «${fileName}» не является изображением или PDF`);
   if (file.size > LIMITS.MAX_UPLOAD_BYTES) {
-    throw new Error(`Файл «${file.name}» слишком большой (максимум ${formatBytes(LIMITS.MAX_UPLOAD_BYTES)})`);
+    throw new Error(`Файл «${fileName}» слишком большой (максимум ${formatBytes(LIMITS.MAX_UPLOAD_BYTES)})`);
   }
 
   const url = URL.createObjectURL(file);
@@ -61,6 +74,7 @@ export async function processImageFile(file) {
       mime: file.type || 'image/jpeg',
     };
   }
+
 
   const scale = Math.min(1, LIMITS.MAX_IMAGE_SIDE / longSide);
   const w = Math.max(1, Math.round(nw * scale));

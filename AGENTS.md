@@ -6,12 +6,13 @@
 
 ## Что это за проект
 
-Веб-приложение для проведения экзамена в аудитории: показывает бланки ЕГЭ / итогового сочинения, таймер экзамена, большой экран времени на весь экран (автооткрытие через 2 минуты после начала экзамена, по умолчанию на тёмном фоне), позволяет рисовать поверх бланка (перо, ластик, цвета, толщина, отмена/повтор) и экспортировать результат в PNG. Есть админ-панель с паролем для управления бланками, пресетами длительности, настройками экрана времени и обновлениями по релизам GitHub.
+Веб-приложение для проведения экзамена в аудитории: показывает бланки ЕГЭ / итогового сочинения (изображения и PDF), таймер экзамена, большой экран времени на весь экран (автооткрытие через 2 минуты после начала экзамена, по умолчанию на тёмном фоне), позволяет рисовать поверх бланка (перо, ластик, цвета, толщина, отмена/повтор) и экспортировать результат в PNG. Есть админ-панель с паролем для управления бланками (включая кадрирование/масштаб встроенных), пресетами длительности, настройками экрана времени и обновлениями по релизам GitHub.
 
 Стек:
 - клиент: React 19 + JSX, сборка `esbuild` в один IIFE `dist/app.js`; свои CSS-стили без Tailwind и без внешних CDN; системные шрифты;
 - сервер: чистый Node.js (ESM, без внешних зависимостей) — `scripts/server.mjs`: статика `dist/`, JSON API, SSE, загрузка файлов, вход в админку, обновления;
 - супервизор: `scripts/start.mjs` запускает `server.mjs` и перезапускает его после обновления (код выхода 75);
+- PDF: `pdfjs-dist@4.10.38` (локально, без CDN); воркер `pdf.worker.min.mjs` копируется в `dist/` при сборке;
 - PWA: `public/manifest.webmanifest`, service worker `dist/sw.js` генерируется при сборке;
 - тесты: `node:test` (`tests/time.test.mjs`); CI `.github/workflows/ci.yml`; релизы `.github/workflows/release.yml` (теги `v*`).
 
@@ -44,8 +45,10 @@ src/
   config.js                   # BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, DRAWING, LIMITS, LABELS
   components/
     BigTimePanel.jsx          # полноэкранный экран времени (статус → таймер → прогресс → часы → начало/окончание)
+    BuiltinEditorModal.jsx    # редактор встроенного бланка: интерактивный кроп + числовые поля + масштаб
+    SampleThumbnail.jsx       # превью: обычное/отредактированное изображение или первая страница PDF
     Sidebar.jsx               # часы, карточка времени, статус/таймер (клик — открыть BigTimePanel), сброс/админка/fullscreen
-    Stage.jsx                 # показ бланка, ResizeObserver-подгонка, история штрихов, экспорт PNG, автоскрытие дока
+    Stage.jsx                 # показ изображения или PDF (постранично), правка встроенных, история штрихов, экспорт PNG
     DrawingCanvas.jsx         # Pointer Events, сглаженные штрихи, курсор-круг, DPR
     Toolbar.jsx               # док просмотра и док рисования
     SamplePicker.jsx          # экран выбора бланков, drag&drop
@@ -58,9 +61,13 @@ src/
     time.js                   # чистые функции: buildTimeSchedule, getExamStatus, getExamOccurrence,
                               # shouldAutoOpenTimeBoard, timeBoardAutoKey, formatDuration...
     drawing.js                # нормализация/отрисовка штрихов, exportCompositePng
+    pdf.js                    # pdfjs-dist: загрузка PDF, рендер страницы в blob URL, кэш превью первой страницы
+    samples.js                # isPdfSample, normalizeBuiltinEdit, isMeaningfulEdit, editOutputSize, createEditedImageUrl
     api.js                    # HTTP-клиент к /api/*, ApiError
     storage.js                # безопасный localStorage, ключи, кэш состояния, токен
-    image.js                  # проверка/сжатие загружаемых изображений
+    image.js                  # processUploadFile: проверка/сжатие изображений и проверка PDF (%PDF-)
+  hooks/
+    useEditedImageSrc.js      # hook: применяет правку встроенного бланка и возвращает blob URL
 scripts/
   build.mjs                   # esbuild + копирование public/ → dist/ + генерация sw.js (версия кэша по содержимому)
   start.mjs                   # супервизор для npm start: перезапускает server.mjs после обновления (exit code 75)
@@ -74,8 +81,8 @@ tests/time.test.mjs
 ## Модель данных (важно!)
 
 **Глобально на сервере** (`DATA_DIR`, по умолчанию `server-data/`):
-- `state.json`: `{ version, updatedAt, presets, timeBoard, hiddenBuiltins, customSamples }` — бланки, пресеты и настройки экрана времени. `timeBoard`: `{ autoOpen, delayMinutes, theme, showCurrentTime, showSchedule, showProgress }` (по умолчанию `autoOpen: true`, `delayMinutes: 2`, `theme: 'dark'`, все `show*: true`). **Расписания экзамена здесь нет и быть не должно.**
-- `uploads/<id>` — загруженные изображения; метаданные (`id`, `label`, `width`, `height`, `size`, `mime`, `createdAt`) в `state.json`; публичный URL — `api/uploads/<id>`.
+- `state.json`: `{ version, updatedAt, presets, timeBoard, hiddenBuiltins, builtinEdits, customSamples }` — бланки, пресеты и настройки экрана времени. `timeBoard`: `{ autoOpen, delayMinutes, theme, showCurrentTime, showSchedule, showProgress }` (по умолчанию `autoOpen: true`, `delayMinutes: 2`, `theme: 'dark'`, все `show*: true`). `builtinEdits`: `{ [builtinId]: { crop: { x, y, width, height }, scale } }` — нормализованный кадр [0..1] и масштаб 0.25–4 (по умолчанию записи нет). **Расписания экзамена здесь нет и быть не должно.**
+- `uploads/<id>` — загруженные изображения или PDF; метаданные (`id`, `label`, `width`, `height`, `size`, `mime`, `createdAt`) в `state.json`; публичный URL — `api/uploads/<id>`; `mime` = `application/pdf` для PDF.
 - `installed-release.json` — сведения об установленном релизе (`tag`, `version`, `name`, `installedAt`, `repo`).
 - `update-status.json` — результат последнего обновления (`lastUpdate`), переживает перезапуск сервера.
 
@@ -99,7 +106,8 @@ tests/time.test.mjs
   - `PUT /api/admin/presets` `{ presets }`
   - `PUT /api/admin/time-board` `{ timeBoard }` — строгая валидация: `autoOpen/show*` boolean, `delayMinutes` целое 0..180, `theme` `'dark'|'light'`
   - `PUT /api/admin/hidden` `{ hiddenBuiltins }`
-  - `POST /api/admin/samples` (сырые байты изображения; заголовки `X-File-Label`, `X-Image-Width`, `X-Image-Height`; проверка сигнатуры JPEG/PNG/WebP/GIF, лимит 30 МБ)
+  - `PUT /api/admin/builtin-edits/:id` `{ edit }` — `edit` = `{ crop:{x,y,width,height}, scale }` или `null` для сброса; сервер строго проверяет границы кадра (x,y≥0, width,height>0, x+width≤1, y+height≤1) и scale 0.25..4; неизвестный id → 404
+  - `POST /api/admin/samples` (сырые байты файла; заголовки `X-File-Label`, `X-Image-Width`, `X-Image-Height`; проверка сигнатуры JPEG/PNG/WebP/GIF/**PDF** (`%PDF-`), лимит 45 МБ)
   - `PATCH /api/admin/samples/:id` `{ label }`
   - `DELETE /api/admin/samples/:id`
   - `GET /api/admin/update/check` — запрос `GET https://api.github.com/repos/<repo>/releases/latest`, сравнение с текущей версией/установленным тегом; возвращает `{ repo, checkedAt, current, latest, updateAvailable, ahead, dirty }`.
@@ -111,11 +119,29 @@ tests/time.test.mjs
 ## Большой экран времени
 
 - Компонент `src/components/BigTimePanel.jsx` (портал в `body`, `position: fixed; inset: 0`, `z-index: 240`, `role="dialog"`). Тема: `.theme-dark` (по умолчанию) / `.theme-light`.
+- Шапка: слева только иконка часов (`IconClock` 34px в `.tb-brand` 44×44, без текста), справа кнопки «Во весь экран» и «Вернуться» (`.tb-btn`, 44px высотой, `justify-content:center`, `text-align:center`, контент центрирован).
+- При идущем экзамене статус — «До окончания экзамена осталось» (в `BigTimePanel` собственный `STATUS_TEXT`, в сайдбаре остаётся «До конца осталось»).
 - Иерархия элементов по важности: статус (pill) → оставшееся время (крупнейший `HH:MM:SS`) → прогресс-бар → текущее время `HH:MM` → начало и окончание. Текущее время (`.tb-clock`) и значения начала/окончания (`.tb-schedule-value`) имеют один размер шрифта (`clamp(2rem, 4.2vw, 4.2rem)`), подписи (`.tb-label`) и значения центрированы. За ≤5 минут до конца таймер получает класс `is-urgent` (пульсация). Состав регулируется `showCurrentTime`, `showSchedule`, `showProgress`.
 - Логика в `src/utils/time.js`: `getExamOccurrence(schedule, now)` возвращает `{ startAt, endAt }` текущей/сегодняшней сессии (для ночного экзамена после полуночи — вчерашнюю), `timeBoardAutoKey(...)`, `shouldAutoOpenTimeBoard({ schedule, now, settings, alreadyOpenedKey })`.
 - В `App.jsx`: эффект автооткрытия срабатывает, когда `status === 'running'`, `now >= occurrence.startAt + delayMinutes*60000`, ключ сессии ещё не сохранён и не открыты модалки/админка; ключ пишется в `localStorage.exam.v4.timeBoardAuto`. Пока панель открыта и порог наступил, ключ тоже фиксируется, чтобы после закрытия не открывать её повторно. Если пользователь открыл панель вручную до порога и закрыл до него — автооткрытие в срок сработает; если после порога — нет.
 - Ручное открытие: клик по таймеру в `Sidebar` (`button.timer-open`) или клавиша `T`; закрытие: кнопка «Вернуться», `Esc` (capture-listener в `BigTimePanel`), повторное `T`. Внутри панели есть кнопка браузерного fullscreen (если поддерживается).
 - Админка, вкладка «Экран времени»: черновик настроек, переключатели, задержка 0–180, выбор темы, кнопка «Значения по умолчанию», сохранение через `PUT /api/admin/time-board` (нужен токен), inline-ошибки, защита от закрытия с несохранёнными изменениями. SSE-обновление `state` применяет новые настройки у всех клиентов, включая уже открытый экран времени.
+
+## PDF-бланки
+
+- Определение PDF: `isPdfSample(sample)` в `src/utils/samples.js` (`sample.mime === 'application/pdf'` или расширение `.pdf`). `normalizeClientState` в `App.jsx` сохраняет `mime` у `customSamples`; `publicState` сервера обязан отдавать `mime`.
+- Загрузка: `processUploadFile` (`src/utils/image.js`) проверяет сигнатуру `%PDF-`, лимит `LIMITS.MAX_UPLOAD_BYTES` (40 МБ) и возвращает файл без сжатия. Серверный `detectFileMime` принимает JPEG/PNG/WebP/GIF/PDF; лимит тела — 45 МБ.
+- Рендер: `src/utils/pdf.js` (pdfjs-dist 4.10.38). `scripts/build.mjs` копирует `node_modules/pdfjs-dist/build/pdf.worker.min.mjs` → `dist/pdf.worker.min.mjs`; `GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', document.baseURI)`. Воркер попадает в precache service worker.
+- `Stage.jsx`: для PDF загружает документ (`loadPdfDocument`), рендерит текущую страницу в JPEG-blob URL (`renderPdfPageToBlobUrl`, ширина до 1600px / высота до 2400px) и показывает через существующий `<img class="stage-image">`; черновики штрихов хранятся под ключом `` `${sample.key}#p${page}` ``. При `numPages > 1` показывается `.pdf-pager` (справа сверху, `z-index: 46`): кнопки «Предыдущая/Следующая страница» и «Страница X из Y». Экспорт PNG добавляет номер страницы в имя файла.
+- Превью PDF в списках: `SampleThumbnail.jsx` → `getPdfThumbnail(src)` (кэш data-URL первых страниц, fallback-бейдж «PDF»). Поддерживает как `sample.src`, так и `sample.url` (у `customSamples` из админки).
+- При удалении/переключении PDF blob-URL и PDF-документ освобождаются (`URL.revokeObjectURL`, `doc.destroy()`).
+
+## Редактирование встроенных бланков (кадр и масштаб)
+
+- Правка неразрушающая, хранится глобально в `state.builtinEdits[id]`: `{ crop: { x, y, width, height } (доли 0..1), scale (0.25..4) }`. Полный кадр + scale=1 считается отсутствием правки (`isMeaningfulEdit` → сохраняется `null`).
+- Применение: `createEditedImageUrl(src, edit)` (`src/utils/samples.js`) рисует вырезанную область на canvas с учётом `scale` (ограничение 24 Мп) и возвращает JPEG blob URL. `Stage.jsx` использует его для загрузки изображения, `SampleThumbnail.jsx` + `hooks/useEditedImageSrc.js` — для превью в списках. Экспорт PNG и черновики штрихов работают уже с отредактированным изображением.
+- UI: в `AdminPanel.jsx` у строки встроенного бланка кнопка с `IconCrop` открывает `BuiltinEditorModal.jsx`: интерактивная рамка кропа (перетаскивание центра и 4 углов внутри рамки, `overflow:hidden` у `.crop-stage`, `touch-action:none`), числовые поля X/Y/Ширина/Высота в %, масштаб 50–200% (range), расчёт итогового размера, кнопки «Весь бланк», «Сбросить всё», «Отмена», «Сохранить». Сохранение — `PUT /api/admin/builtin-edits/:id`; после ответа сервер рассылает SSE `state`, и правка сразу применяется на всех устройствах.
+- В строке админки при наличии правки выводится пометка «изменены кадр/масштаб».
 
 ## Система обновлений (по релизам GitHub)
 
@@ -155,7 +181,8 @@ tests/time.test.mjs
 8. **Service worker:** `scripts/build.mjs` исключает из кэширования пути `/api/` и `sw.js`; при добавлении новых API-путей сохраняйте это правило.
 9. **Файлы, которые нельзя удалять автоматически:** `server-data/` (настройки и загруженные бланки пользователей), `.env`.
 10. **Документация:** изменения API, хранилищ, команд, релизов или процесса обновления отражайте в `README.md` и `AGENTS.md`. Других файлов инструкций для агентов не создавать.
-11. **Релизы:** версия в `package.json` = тег без `v` (например `4.2.0` ↔ `v4.2.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`.
+11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`.
+12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits` обязательна.
 
 ## Типовые задачи
 

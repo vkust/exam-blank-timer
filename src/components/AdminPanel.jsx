@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Modal from './Modal.jsx';
+import BuiltinEditorModal from './BuiltinEditorModal.jsx';
+import SampleThumbnail from './SampleThumbnail.jsx';
 import {
   IconClose, IconUpload, IconTrash, IconPlus, IconReset, IconAlert, IconLogout,
-  IconCheck, IconDownload, IconClock,
+  IconCheck, IconDownload, IconClock, IconCrop,
 } from './Icons.jsx';
 import {
   DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
@@ -50,6 +52,7 @@ export default function AdminPanel({
   onSavePresets,
   timeBoard,
   onSaveTimeBoard,
+  onSaveBuiltinEdit,
   askConfirm,
   serverError,
   onCheckUpdates,
@@ -70,6 +73,7 @@ export default function AdminPanel({
   const [timeBoardDirty, setTimeBoardDirty] = useState(false);
   const [savingTimeBoard, setSavingTimeBoard] = useState(false);
   const [timeBoardError, setTimeBoardError] = useState('');
+  const [editingBuiltin, setEditingBuiltin] = useState(null);
 
   // Состояние вкладки «Обновления»
   const pollTimerRef = useRef(null);
@@ -215,6 +219,7 @@ export default function AdminPanel({
     setTimeBoardDirty(false);
     setTimeBoardError('');
     setSavingTimeBoard(false);
+    setEditingBuiltin(null);
     setUpdateInfo(null);
     setUpdateChecking(false);
     setUpdateError('');
@@ -374,7 +379,8 @@ export default function AdminPanel({
   };
 
   return (
-    <Modal open={open} onClose={handleClose} labelledBy={titleId} className="admin-modal">
+    <>
+      <Modal open={open} onClose={handleClose} labelledBy={titleId} className="admin-modal">
       <div className="modal-header admin-header">
         <div>
           <h2 id={titleId} className="modal-title">Админ-панель</h2>
@@ -464,9 +470,9 @@ export default function AdminPanel({
             <div>
               <h3>Загрузить свои бланки</h3>
               <p>
-                JPG, PNG или WebP, до {formatBytes(LIMITS.MAX_UPLOAD_BYTES)}. Большие изображения
-                автоматически сжимаются до {LIMITS.MAX_IMAGE_SIDE} px по длинной стороне.
-                Загруженные файлы увидят все пользователи.
+                JPG, PNG, WebP, GIF или PDF, до {formatBytes(LIMITS.MAX_UPLOAD_BYTES)}. Большие изображения
+                автоматически сжимаются до {LIMITS.MAX_IMAGE_SIDE} px по длинной стороне, PDF сохраняются
+                как есть (многостраничные поддерживаются). Загруженные файлы увидят все пользователи.
               </p>
             </div>
             <button
@@ -481,7 +487,7 @@ export default function AdminPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,application/pdf,.pdf"
               multiple
               className="visually-hidden"
               tabIndex={-1}
@@ -503,7 +509,7 @@ export default function AdminPanel({
               <ul className="admin-list">
                 {customSamples.map((sample) => (
                   <li className="admin-row" key={sample.id}>
-                    <img className="admin-thumb" src={sample.url} alt="" draggable={false} />
+                    <SampleThumbnail sample={sample} className="admin-thumb" alt="" />
                     <div className="admin-row-info">
                       <input
                         className="input admin-name-input"
@@ -522,7 +528,7 @@ export default function AdminPanel({
                         }}
                       />
                       <span className="admin-row-meta">
-                        {sample.width && sample.height ? `${sample.width}×${sample.height} · ` : ''}
+                        {sample.mime === 'application/pdf' ? 'PDF · ' : (sample.width && sample.height ? `${sample.width}×${sample.height} · ` : '')}
                         {formatBytes(sample.size)}
                       </span>
                     </div>
@@ -548,17 +554,32 @@ export default function AdminPanel({
                 {builtinSamples.length - builtinSamples.filter((s) => hiddenSet.has(s.id)).length} из {builtinSamples.length}
               </span>
             </div>
-            <p className="admin-hint">Снимите переключатель, чтобы скрыть бланк с экрана выбора у всех пользователей.</p>
+            <p className="admin-hint">
+              Снимите переключатель, чтобы скрыть бланк с экрана выбора у всех пользователей.
+              Кнопка с рамкой открывает кадрирование и масштабирование встроенного бланка.
+            </p>
             <ul className="admin-list">
               {builtinSamples.map((sample) => {
                 const visible = !hiddenSet.has(sample.id);
                 return (
                   <li className="admin-row" key={sample.id}>
-                    <img className="admin-thumb" src={sample.src} alt="" loading="lazy" draggable={false} />
+                    <SampleThumbnail sample={sample} className="admin-thumb" alt="" />
                     <div className="admin-row-info">
                       <span className="admin-row-name">{sample.label}</span>
-                      <span className="admin-row-meta">{sample.group}</span>
+                      <span className="admin-row-meta">
+                        {sample.group}
+                        {sample.edit ? ' · изменены кадр/масштаб' : ''}
+                      </span>
                     </div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setEditingBuiltin(sample)}
+                      aria-label={`Редактировать бланк «${sample.label}»: кадрирование и масштаб`}
+                      title="Кадрировать и масштабировать"
+                    >
+                      <IconCrop size={18} />
+                    </button>
                     <button
                       type="button"
                       role="switch"
@@ -1043,6 +1064,13 @@ export default function AdminPanel({
           )}
         </div>
       )}
-    </Modal>
+      </Modal>
+      <BuiltinEditorModal
+        open={Boolean(editingBuiltin)}
+        sample={editingBuiltin}
+        onClose={() => setEditingBuiltin(null)}
+        onSave={onSaveBuiltinEdit}
+      />
+    </>
   );
 }

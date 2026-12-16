@@ -31,6 +31,13 @@ function walk(dir, base = dir) {
 fs.rmSync(dist, { recursive: true, force: true });
 copyDir(publicDir, dist);
 
+// Воркер PDF.js копируется рядом со сборкой и затем попадает в precache service worker.
+const pdfWorkerSrc = path.join(root, 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs');
+if (!fs.existsSync(pdfWorkerSrc)) {
+  throw new Error('Не найден pdf.worker.min.mjs из pdfjs-dist. Выполните npm install.');
+}
+fs.copyFileSync(pdfWorkerSrc, path.join(dist, 'pdf.worker.min.mjs'));
+
 await build({
   entryPoints: [path.join(root, 'src/main.jsx')],
   bundle: true,

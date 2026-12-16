@@ -1,0 +1,634 @@
+import {
+  useCallback, useEffect, useMemo, useRef, useState,
+} from 'react';
+import Sidebar from './components/Sidebar.jsx';
+import Stage from './components/Stage.jsx';
+import SamplePicker from './components/SamplePicker.jsx';
+import TimeSettingsModal from './components/TimeSettingsModal.jsx';
+import AdminPanel from './components/AdminPanel.jsx';
+import AdminLoginModal from './components/AdminLoginModal.jsx';
+import ConfirmDialog from './components/ConfirmDialog.jsx';
+import {
+  BUILTIN_SAMPLES, DEFAULT_PRESETS, LIMITS,
+} from './config.js';
+import {
+  safeGet, safeSet, safeRemove, loadCachedState, saveCachedState,
+  loadAdminToken, saveAdminToken, clearAdminToken,
+  removeStrokes, clearLocalExamData, clearLegacyKeys,
+  loadLocalSchedule, saveLocalSchedule,
+} from './utils/storage.js';
+import { api, ApiError } from './utils/api.js';
+import { processImageFile } from './utils/image.js';
+import { getExamStatus, isValidSchedule } from './utils/time.js';
+
+const BUILTIN_KEYS = new Set(BUILTIN_SAMPLES.map((s) => s.id));
+const SELECTED_KEY = 'exam.v3.selectedSample';
+
+// Глобальное состояние (с сервера): только бланки и пресеты. Время экзамена — локальное.
+function defaultClientState() {
+  return {
+    version: 0,
+    updatedAt: 0,
+    presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
+    hiddenBuiltins: [],
+    customSamples: [],
+  };
+}
+
+function normalizePresets(raw) {
+  if (!Array.isArray(raw)) return DEFAULT_PRESETS.map((p) => ({ ...p }));
+  return raw
+    .filter((p) => p && typeof p.id === 'string' && p.id)
+    .map((p) => {
+      const n = Math.round(Number(p.minutes));
+      return {
+        id: p.id,
+        name: typeof p.name === 'string' && p.name.trim() ? p.name : 'Без названия',
+        minutes: Number.isFinite(n)
+          ? Math.min(LIMITS.MAX_PRESET_MINUTES, Math.max(LIMITS.MIN_PRESET_MINUTES, n))
+          : 60,
+      };
+    });
+}
+
+function normalizeClientState(raw) {
+  const base = defaultClientState();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  return {
+    version: Number.isFinite(Number(raw.version)) ? Number(raw.version) : 0,
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
+    presets: normalizePresets(raw.presets),
+    hiddenBuiltins: Array.isArray(raw.hiddenBuiltins)
+      ? [...new Set(raw.hiddenBuiltins.filter((id) => typeof id === 'string' && BUILTIN_KEYS.has(id)))]
+      : [],
+    customSamples: Array.isArray(raw.customSamples)
+      ? raw.customSamples
+        .filter((s) => s && typeof s.id === 'string' && typeof s.url === 'string')
+        .map((s) => ({
+          id: s.id,
+          label: typeof s.label === 'string' && s.label.trim() ? s.label : 'Без названия',
+          url: s.url,
+          size: Number(s.size) || 0,
+          width: Number(s.width) || 0,
+          height: Number(s.height) || 0,
+          createdAt: Number(s.createdAt) || 0,
+        }))
+      : [],
+  };
+}
+
+function labelFromFileName(name) {
+  return String(name || 'Бланк')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'Бланк';
+}
+
+export default function App() {
+  const [now, setNow] = useState(() => Date.now());
+  const [globalState, setGlobalState] = useState(() => normalizeClientState(loadCachedState()));
+  const [stateLoaded, setStateLoaded] = useState(() => Boolean(loadCachedState()));
+  const [serverOnline, setServerOnline] = useState(true);
+  // Время экзамена у каждого устройства своё и хранится только локально.
+  const [schedule, setSchedule] = useState(() => {
+    const raw = loadLocalSchedule();
+    return isValidSchedule(raw)
+      ? { startMinutes: raw.startMinutes, endMinutes: raw.endMinutes }
+      : null;
+  });
+  const [selectedKey, setSelectedKey] = useState(() => safeGet(SELECTED_KEY) || null);
+
+  const [uploading, setUploading] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginNotice, setLoginNotice] = useState(null);
+  const [adminToken, setAdminToken] = useState(() => loadAdminToken());
+  const [confirmState, setConfirmState] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
+
+  const fileInputRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const uploadingRef = useRef(false);
+  const pendingRef = useRef(null);
+
+  const fullscreenSupported = useMemo(
+    () => typeof document !== 'undefined'
+      && Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen),
+    [],
+  );
+
+  const notify = useCallback((message, type = 'info') => {
+    window.clearTimeout(toastTimerRef.current);
+    const id = Date.now() + Math.random();
+    setToast({ id, message, type });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((current) => (current && current.id === id ? null : current));
+    }, 4000);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+
+  const applyServerState = useCallback((incoming) => {
+    const next = normalizeClientState(incoming);
+    setGlobalState(next);
+    setStateLoaded(true);
+    saveCachedState(next);
+  }, []);
+
+  const handleAuthError = useCallback((err, fallbackMessage) => {
+    if (err instanceof ApiError && err.status === 401) {
+      clearAdminToken();
+      setAdminToken(null);
+      setAdminOpen(false);
+      setLoginNotice('Сессия истекла или требуется пароль. Войдите снова.');
+      setLoginOpen(true);
+      if (err.message && err.message !== 'Требуется пароль администратора') {
+        notify(err.message, 'error');
+      }
+    } else {
+      notify(err?.message || fallbackMessage || 'Ошибка запроса', 'error');
+    }
+  }, [notify]);
+
+  const getTokenOrThrow = useCallback(() => {
+    if (!adminToken || adminToken.expiresAt <= Date.now()) {
+      throw new ApiError('Сессия истекла — введите пароль снова', 401);
+    }
+    return adminToken.token;
+  }, [adminToken]);
+
+  // --- Часы: тик ровно по границе секунды + ресинхронизация при возврате на вкладку ---
+  useEffect(() => {
+    let timer = null;
+    let stopped = false;
+    const nextDelay = () => 1000 - (Date.now() % 1000) + 15;
+    const tick = () => {
+      if (stopped) return;
+      setNow(Date.now());
+      timer = window.setTimeout(tick, nextDelay());
+    };
+    timer = window.setTimeout(tick, nextDelay());
+    const resync = () => { if (!document.hidden) setNow(Date.now()); };
+    document.addEventListener('visibilitychange', resync);
+    window.addEventListener('focus', resync);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resync);
+      window.removeEventListener('focus', resync);
+    };
+  }, []);
+
+  // --- Глобальное состояние: первичная загрузка + SSE-подписка на изменения ---
+  useEffect(() => {
+    clearLegacyKeys();
+    let cancelled = false;
+    let es = null;
+
+    const refresh = () => api.getState()
+      .then((s) => { if (!cancelled) { applyServerState(s); setServerOnline(true); } })
+      .catch(() => { if (!cancelled) { setServerOnline(false); setStateLoaded(true); } });
+
+    refresh();
+    try {
+      es = new EventSource(api.eventsUrl());
+      es.addEventListener('state', (event) => {
+        if (cancelled) return;
+        try {
+          applyServerState(JSON.parse(event.data));
+          setServerOnline(true);
+        } catch { /* ignore malformed event */ }
+      });
+      es.onopen = () => { if (!cancelled) setServerOnline(true); };
+      es.onerror = () => { if (!cancelled) setServerOnline(false); };
+    } catch {
+      setServerOnline(false);
+      setStateLoaded(true);
+    }
+
+    const onOnline = () => { refresh(); };
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      es?.close();
+      window.removeEventListener('online', onOnline);
+    };
+  }, [applyServerState]);
+
+  useEffect(() => {
+    if (selectedKey) safeSet(SELECTED_KEY, selectedKey);
+    else safeRemove(SELECTED_KEY);
+  }, [selectedKey]);
+
+  useEffect(() => {
+    saveLocalSchedule(schedule);
+  }, [schedule]);
+
+  // --- Производные данные ---
+  const presets = globalState.presets;
+  const hiddenIds = globalState.hiddenBuiltins;
+  const globalCustomSamples = globalState.customSamples;
+
+  const builtinAll = useMemo(
+    () => BUILTIN_SAMPLES.map((s) => ({
+      ...s, key: `builtin:${s.id}`, src: s.file, type: 'builtin',
+    })),
+    [],
+  );
+  const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+  const visibleBuiltins = useMemo(
+    () => builtinAll.filter((s) => !hiddenSet.has(s.id)),
+    [builtinAll, hiddenSet],
+  );
+  const customSamples = useMemo(
+    () => globalCustomSamples.map((c) => ({
+      key: `custom:${c.id}`,
+      id: c.id,
+      type: 'custom',
+      label: c.label,
+      group: 'Мои файлы',
+      src: c.url,
+      size: c.size,
+      width: c.width,
+      height: c.height,
+    })),
+    [globalCustomSamples],
+  );
+  const selectedSample = useMemo(() => {
+    if (!selectedKey) return null;
+    const custom = customSamples.find((s) => s.key === selectedKey);
+    if (custom) return custom;
+    const builtin = builtinAll.find((s) => s.key === selectedKey);
+    if (builtin && !hiddenSet.has(builtin.id)) return builtin;
+    return null;
+  }, [selectedKey, customSamples, builtinAll, hiddenSet]);
+
+  useEffect(() => {
+    if (!stateLoaded) return;
+    if (selectedKey && !selectedSample) setSelectedKey(null);
+  }, [stateLoaded, selectedKey, selectedSample]);
+
+  const examStatus = useMemo(() => getExamStatus(schedule, now), [schedule, now]);
+  const autoHideDisabled = settingsOpen || adminOpen || loginOpen || Boolean(confirmState);
+
+  // --- Действия ---
+  const askConfirm = useCallback((options) => setConfirmState(options), []);
+  const selectSample = useCallback((key) => setSelectedKey(key), []);
+
+  const uploadFilesWithToken = useCallback(async (files, { select = true, fromAdmin = false } = {}, tokenArg) => {
+    if (!files || files.length === 0 || uploadingRef.current) return;
+    const token = tokenArg || getTokenOrThrow();
+    uploadingRef.current = true;
+    setUploading(true);
+    let added = 0;
+    const errors = [];
+
+    for (const file of files) {
+      try {
+        const processed = await processImageFile(file);
+        const label = labelFromFileName(file.name);
+        const nextState = await api.uploadSample({
+          blob: processed.blob, label, width: processed.width, height: processed.height,
+        }, token);
+        applyServerState(nextState);
+        const created = nextState.customSamples[nextState.customSamples.length - 1];
+        if (select && created) setSelectedKey(`custom:${created.id}`);
+        added += 1;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          uploadingRef.current = false;
+          setUploading(false);
+          handleAuthError(err);
+          return;
+        }
+        errors.push(err?.message || `Не удалось загрузить «${file.name}»`);
+      }
+    }
+
+    uploadingRef.current = false;
+    setUploading(false);
+    if (added > 0) {
+      notify(
+        added === 1
+          ? (fromAdmin ? 'Файл добавлен' : 'Файл загружен')
+          : `${fromAdmin ? 'Добавлено файлов' : 'Загружено файлов'}: ${added}`,
+        'success',
+      );
+    }
+    if (errors.length > 0) {
+      notify(errors[0] + (errors.length > 1 ? ` (и ещё ошибок: ${errors.length - 1})` : ''), 'error');
+    }
+  }, [adminToken, applyServerState, getTokenOrThrow, handleAuthError, notify]);
+
+  const requestUploadFiles = useCallback((files, { select = true, fromAdmin = false } = {}) => {
+    if (!files || files.length === 0) return;
+    if (adminToken && adminToken.expiresAt > Date.now()) {
+      uploadFilesWithToken(files, { select, fromAdmin });
+      return;
+    }
+    pendingRef.current = { type: 'upload', files, select, fromAdmin };
+    setLoginNotice('Для загрузки файлов нужен пароль администратора');
+    setLoginOpen(true);
+  }, [adminToken, uploadFilesWithToken]);
+
+  const handleOpenAdmin = useCallback(() => {
+    if (adminToken && adminToken.expiresAt > Date.now()) {
+      setAdminOpen(true);
+    } else {
+      clearAdminToken();
+      setAdminToken(null);
+      pendingRef.current = null;
+      setLoginNotice(null);
+      setLoginOpen(true);
+    }
+  }, [adminToken]);
+
+  const handleLogin = useCallback(async (password) => {
+    const res = await api.login(password);
+    const tokenObj = { token: res.token, expiresAt: res.expiresAt };
+    saveAdminToken(tokenObj.token, tokenObj.expiresAt);
+    setAdminToken(tokenObj);
+    setLoginOpen(false);
+    setLoginNotice(null);
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (pending?.type === 'upload') {
+      uploadFilesWithToken(pending.files, { select: pending.select, fromAdmin: pending.fromAdmin }, tokenObj.token);
+    } else {
+      setAdminOpen(true);
+    }
+  }, [uploadFilesWithToken]);
+
+  const handleLoginClose = useCallback(() => {
+    pendingRef.current = null;
+    setLoginOpen(false);
+    setLoginNotice(null);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    clearAdminToken();
+    setAdminToken(null);
+    setAdminOpen(false);
+    notify('Вы вышли из админ-панели', 'info');
+  }, [notify]);
+
+  const handleSaveSchedule = useCallback((nextSchedule) => {
+    setSchedule(nextSchedule);
+    setSettingsOpen(false);
+    notify('Время экзамена сохранено на этом устройстве', 'success');
+  }, [notify]);
+
+  const handleToggleBuiltin = useCallback(async (id, visible) => {
+    try {
+      const token = getTokenOrThrow();
+      const prev = globalState.hiddenBuiltins;
+      const nextHidden = visible ? prev.filter((x) => x !== id) : [...new Set([...prev, id])];
+      const next = await api.saveHidden(nextHidden, token);
+      applyServerState(next);
+      if (!visible) setSelectedKey((cur) => (cur === `builtin:${id}` ? null : cur));
+    } catch (err) {
+      handleAuthError(err, 'Не удалось изменить видимость бланка');
+    }
+  }, [globalState.hiddenBuiltins, getTokenOrThrow, applyServerState, handleAuthError]);
+
+  const handleSavePresets = useCallback(async (nextPresets) => {
+    try {
+      const token = getTokenOrThrow();
+      const next = await api.savePresets(nextPresets, token);
+      applyServerState(next);
+      notify('Пресеты сохранены', 'success');
+    } catch (err) {
+      handleAuthError(err);
+      throw err;
+    }
+  }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
+
+  const handleCheckUpdates = useCallback(async () => {
+    try {
+      const token = getTokenOrThrow();
+      return await api.updateCheck(token);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) handleAuthError(err);
+      throw err;
+    }
+  }, [getTokenOrThrow, handleAuthError]);
+
+  const handleApplyUpdate = useCallback(async () => {
+    try {
+      const token = getTokenOrThrow();
+      return await api.updateApply(token);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) handleAuthError(err);
+      throw err;
+    }
+  }, [getTokenOrThrow, handleAuthError]);
+
+  const handleUpdateStatus = useCallback(async () => {
+    try {
+      const token = getTokenOrThrow();
+      return await api.updateStatus(token);
+    } catch (err) {
+      // Сетевые ошибки во время перезапуска сервера пробрасываем в опрос без тоста.
+      if (err instanceof ApiError && err.status === 401) handleAuthError(err);
+      throw err;
+    }
+  }, [getTokenOrThrow, handleAuthError]);
+
+  const handleRenameCustom = useCallback(async (id, label) => {
+    try {
+      const token = getTokenOrThrow();
+      const next = await api.renameSample(id, label, token);
+      applyServerState(next);
+    } catch (err) {
+      handleAuthError(err, 'Не удалось переименовать файл');
+    }
+  }, [getTokenOrThrow, applyServerState, handleAuthError]);
+
+  const handleDeleteCustom = useCallback(async (id) => {
+    try {
+      const token = getTokenOrThrow();
+      const next = await api.deleteSample(id, token);
+      applyServerState(next);
+      removeStrokes(`custom:${id}`);
+      setSelectedKey((cur) => (cur === `custom:${id}` ? null : cur));
+      notify('Файл удалён', 'info');
+    } catch (err) {
+      handleAuthError(err, 'Не удалось удалить файл');
+    }
+  }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
+
+  const handleResetConfirmed = useCallback(() => {
+    clearLocalExamData();
+    setSchedule(null);
+    setSelectedKey(null);
+    setSettingsOpen(false);
+    notify('Таймер, выбранный бланк и рисунки на этом устройстве очищены', 'info');
+  }, [notify]);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      notify('Не удалось переключить полноэкранный режим', 'error');
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  // Горячая клавиша F — полноэкранный режим (когда не открыты окна и не идёт ввод текста).
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.defaultPrevented || settingsOpen || adminOpen || loginOpen || confirmState) return;
+      const t = event.target;
+      const editable = t && (
+        t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
+        || t.tagName === 'SELECT' || t.isContentEditable
+      );
+      if (editable) return;
+      if (event.code === 'KeyF' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        if (fullscreenSupported) toggleFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, adminOpen, loginOpen, confirmState, fullscreenSupported, toggleFullscreen]);
+
+  const waitingForState = !stateLoaded && selectedKey && selectedKey.startsWith('custom:');
+
+  return (
+    <div className="app">
+      <Sidebar
+        now={now}
+        schedule={schedule}
+        examStatus={examStatus}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onReset={() => askConfirm({
+          title: 'Сбросить таймер и рисунки?',
+          message: 'Таймер экзамена, выбранный бланк и все рисунки будут очищены на этом устройстве. На других устройствах время и рисунки останутся своими. Загруженные файлы и пресеты сохранятся.',
+          confirmLabel: 'Сбросить',
+          danger: true,
+          onConfirm: handleResetConfirmed,
+        })}
+        onOpenAdmin={handleOpenAdmin}
+        onToggleFullscreen={toggleFullscreen}
+        isFullscreen={isFullscreen}
+        fullscreenSupported={fullscreenSupported}
+      />
+
+      <main className={`main${selectedSample ? ' is-stage' : ' is-picker'}`}>
+        {examStatus.status === 'finished' && selectedSample && (
+          <div className="finished-banner" role="status">Экзамен завершён</div>
+        )}
+
+        {waitingForState ? (
+          <div className="stage">
+            <div className="stage-message" role="status">
+              <span className="spinner" aria-hidden="true" />
+              <p>Загрузка бланка…</p>
+            </div>
+          </div>
+        ) : selectedSample ? (
+          <Stage
+            key={selectedSample.key}
+            sample={selectedSample}
+            autoHideDisabled={autoHideDisabled}
+            shortcutsEnabled={!autoHideDisabled}
+            askConfirm={askConfirm}
+            notify={notify}
+            onRemoveSelected={() => setSelectedKey(null)}
+            onUploadClick={() => fileInputRef.current?.click()}
+          />
+        ) : (
+          <SamplePicker
+            builtinSamples={visibleBuiltins}
+            customSamples={customSamples}
+            onSelect={selectSample}
+            onUploadClick={() => fileInputRef.current?.click()}
+            onDropFiles={(files) => requestUploadFiles(files, { select: true })}
+          />
+        )}
+      </main>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          const files = Array.from(event.target.files || []);
+          event.target.value = '';
+          if (files.length) requestUploadFiles(files, { select: true });
+        }}
+      />
+
+      <TimeSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        schedule={schedule}
+        presets={presets}
+        onSave={handleSaveSchedule}
+      />
+
+      <AdminLoginModal
+        open={loginOpen}
+        onClose={handleLoginClose}
+        onLogin={handleLogin}
+        notice={loginNotice}
+      />
+
+      <AdminPanel
+        open={adminOpen}
+        onClose={() => setAdminOpen(false)}
+        onLogout={handleLogout}
+        builtinSamples={builtinAll}
+        hiddenIds={hiddenIds}
+        onToggleBuiltin={handleToggleBuiltin}
+        customSamples={globalCustomSamples}
+        uploading={uploading}
+        onUploadFiles={(files) => requestUploadFiles(files, { select: false, fromAdmin: true })}
+        onRenameCustom={handleRenameCustom}
+        onDeleteCustom={handleDeleteCustom}
+        presets={presets}
+        onSavePresets={handleSavePresets}
+        askConfirm={askConfirm}
+        serverError={!serverOnline}
+        onCheckUpdates={handleCheckUpdates}
+        onApplyUpdate={handleApplyUpdate}
+        onUpdateStatus={handleUpdateStatus}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Подтвердить'}
+        cancelLabel={confirmState?.cancelLabel || 'Отмена'}
+        danger={Boolean(confirmState?.danger)}
+        onClose={() => setConfirmState(null)}
+        onConfirm={() => {
+          const callback = confirmState?.onConfirm;
+          setConfirmState(null);
+          callback?.();
+        }}
+      />
+
+      {toast && (
+        <div className={`toast is-${toast.type}`} role="status" key={toast.id}>
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,22 @@
+﻿{
+  "name": "exam-blank-timer",
+  "version": "4.1.0",
+  "private": true,
+  "description": "Р‘Р»Р°РЅРєРё Р•Р“Р­/РёС‚РѕРіРѕРІРѕРіРѕ СЃРѕС‡РёРЅРµРЅРёСЏ СЃ С‚Р°Р№РјРµСЂРѕРј СЌРєР·Р°РјРµРЅР°, СЂРёСЃРѕРІР°РЅРёРµРј Рё РѕР±С‰РёРјРё РЅР°СЃС‚СЂРѕР№РєР°РјРё РЅР° СЃРµСЂРІРµСЂРµ",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node --env-file-if-exists=.env scripts/start.mjs",
+    "preview": "node --env-file-if-exists=.env scripts/start.mjs",
+    "dev": "node scripts/build.mjs && node --env-file-if-exists=.env scripts/start.mjs",
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
+

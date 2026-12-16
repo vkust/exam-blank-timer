@@ -1,0 +1,777 @@
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import Modal from './Modal.jsx';
+import {
+  IconClose, IconUpload, IconTrash, IconPlus, IconReset, IconAlert, IconLogout,
+  IconCheck, IconDownload,
+} from './Icons.jsx';
+import { DEFAULT_PRESETS, LIMITS } from '../config.js';
+import { formatBytes } from '../utils/image.js';
+import { formatMinutes } from '../utils/time.js';
+import { uid } from '../utils/storage.js';
+
+const UPDATE_PHASE_LABELS = {
+  starting: 'Запуск обновления…',
+  pull: 'Получение изменений из GitHub…',
+  install: 'Установка зависимостей…',
+  build: 'Сборка проекта…',
+  done: 'Обновление установлено',
+  rollback: 'Откат изменений…',
+  error: 'Ошибка обновления',
+  restarting: 'Перезапуск сервера…',
+};
+
+function pluralCommits(n) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return 'коммит';
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'коммита';
+  return 'коммитов';
+}
+
+function formatUpdateDate(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function formatCommitDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+}
+
+export default function AdminPanel({
+  open,
+  onClose,
+  onLogout,
+  builtinSamples,
+  hiddenIds,
+  onToggleBuiltin,
+  customSamples,
+  uploading,
+  onUploadFiles,
+  onRenameCustom,
+  onDeleteCustom,
+  presets,
+  onSavePresets,
+  askConfirm,
+  serverError,
+  onCheckUpdates,
+  onApplyUpdate,
+  onUpdateStatus,
+}) {
+  const titleId = useId();
+  const fileInputRef = useRef(null);
+  const [tab, setTab] = useState('samples');
+  const [draftPresets, setDraftPresets] = useState([]);
+  const [presetsDirty, setPresetsDirty] = useState(false);
+  const [savingPresets, setSavingPresets] = useState(false);
+  const [presetError, setPresetError] = useState('');
+  const hiddenSet = new Set(hiddenIds);
+
+  // Состояние вкладки «Обновления»
+  const pollTimerRef = useRef(null);
+  const pollTokenRef = useRef(0);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateError, setUpdateError] = useState('');
+  const [updateApplying, setUpdateApplying] = useState(false);
+  const [updatePhase, setUpdatePhase] = useState('idle');
+  const [updateLog, setUpdateLog] = useState('');
+  const [updateDone, setUpdateDone] = useState(false);
+  const updateApplyingRef = useRef(false);
+  updateApplyingRef.current = updateApplying;
+
+  function stopUpdatePolling() {
+    if (pollTimerRef.current) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    pollTokenRef.current += 1;
+  }
+
+  async function checkUpdates() {
+    if (updateApplyingRef.current) return;
+    setUpdateChecking(true);
+    setUpdateError('');
+    try {
+      const result = await onCheckUpdates();
+      setUpdateInfo(result);
+      if (result?.lastUpdate?.log) setUpdateLog(result.lastUpdate.log);
+    } catch (err) {
+      setUpdateError(err?.message || 'Не удалось проверить обновления');
+    } finally {
+      setUpdateChecking(false);
+    }
+  }
+
+  function startUpdatePolling(job) {
+    stopUpdatePolling();
+    const tokenId = pollTokenRef.current;
+    setUpdatePhase('pull');
+    const tick = async () => {
+      if (pollTokenRef.current !== tokenId) return;
+      try {
+        const status = await onUpdateStatus();
+        if (pollTokenRef.current !== tokenId) return;
+        setUpdatePhase(status.phase || 'pull');
+        if (status.log) setUpdateLog(status.log);
+        if (!status.running) {
+          const last = status.lastUpdate;
+          if (last && last.at >= job.startedAt - 3000 && last.to === job.to && last.ok) {
+            setUpdatePhase('done');
+            setUpdateApplying(false);
+            setUpdateDone(true);
+            if (last.log) setUpdateLog(last.log);
+            setUpdateInfo((prev) => (prev ? {
+              ...prev,
+              updateAvailable: false,
+              behind: 0,
+              dirty: false,
+              commits: [],
+              current: status.current || prev.current,
+              lastUpdate: last,
+            } : prev));
+            pollTimerRef.current = window.setTimeout(() => window.location.reload(), 1500);
+            return;
+          }
+          if (last && last.at >= job.startedAt - 3000 && !last.ok) {
+            setUpdateApplying(false);
+            setUpdatePhase('error');
+            setUpdateError(last.error || status.error || 'Ошибка обновления');
+            if (last.log) setUpdateLog(last.log);
+            return;
+          }
+          if (status.current?.commit === job.to) {
+            setUpdatePhase('done');
+            setUpdateApplying(false);
+            setUpdateDone(true);
+            pollTimerRef.current = window.setTimeout(() => window.location.reload(), 1500);
+            return;
+          }
+          setUpdateApplying(false);
+          setUpdatePhase('error');
+          setUpdateError(status.error || 'Обновление не завершилось');
+          return;
+        }
+      } catch (err) {
+        if (pollTokenRef.current !== tokenId) return;
+        if (err?.status === 401) {
+          setUpdateApplying(false);
+          setUpdatePhase('error');
+          setUpdateError('Сессия истекла — войдите в админ-панель снова');
+          return;
+        }
+        // Сервер недоступен во время перезапуска — продолжаем опрос.
+        setUpdatePhase('restarting');
+      }
+      pollTimerRef.current = window.setTimeout(tick, 800);
+    };
+    pollTimerRef.current = window.setTimeout(tick, 500);
+  }
+
+  async function applyUpdate() {
+    if (updateApplyingRef.current) return;
+    setUpdateError('');
+    setUpdateDone(false);
+    setUpdateLog('');
+    setUpdateApplying(true);
+    setUpdatePhase('starting');
+    let res;
+    try {
+      res = await onApplyUpdate();
+    } catch (err) {
+      setUpdateApplying(false);
+      setUpdatePhase('error');
+      setUpdateError(err?.message || 'Не удалось запустить обновление');
+      return;
+    }
+    if (!res?.started) {
+      setUpdateApplying(false);
+      setUpdatePhase('idle');
+      if (res?.alreadyLatest && res.check) {
+        setUpdateInfo(res.check);
+        setUpdateLog(res.check.lastUpdate?.log || '');
+      } else {
+        setUpdateError('Обновление не запущено');
+      }
+      return;
+    }
+    startUpdatePolling(res);
+  }
+
+  useEffect(() => {
+    if (!open) {
+      stopUpdatePolling();
+      return;
+    }
+    stopUpdatePolling();
+    setDraftPresets(presets.map((p) => ({ ...p })));
+    setPresetsDirty(false);
+    setPresetError('');
+    setSavingPresets(false);
+    setUpdateInfo(null);
+    setUpdateChecking(false);
+    setUpdateError('');
+    setUpdateApplying(false);
+    setUpdatePhase('idle');
+    setUpdateLog('');
+    setUpdateDone(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => () => stopUpdatePolling(), []);
+
+  useEffect(() => {
+    if (open && tab === 'updates' && !updateInfo && !updateChecking && !updateApplying && !updateDone) {
+      checkUpdates();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab]);
+
+  // Если пресеты изменились на сервере (SSE), обновляем черновик, пока нет локальных правок.
+  useEffect(() => {
+    if (open && !presetsDirty) setDraftPresets(presets.map((p) => ({ ...p })));
+  }, [presets, open, presetsDirty]);
+
+  const guardUnsaved = useCallback((action) => {
+    if (!presetsDirty) {
+      action();
+      return;
+    }
+    askConfirm({
+      title: 'Закрыть без сохранения?',
+      message: 'Изменения в пресетах экзамена не сохранены и будут потеряны.',
+      confirmLabel: 'Закрыть без сохранения',
+      danger: true,
+      onConfirm: action,
+    });
+  }, [presetsDirty, askConfirm]);
+
+  const handleClose = () => guardUnsaved(onClose);
+  const handleLogoutClick = () => guardUnsaved(onLogout);
+
+  const handleFiles = (event) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (files.length) onUploadFiles(files);
+  };
+
+  const setDraft = (next) => {
+    setDraftPresets(next);
+    setPresetsDirty(true);
+    setPresetError('');
+  };
+
+  const updatePreset = (id, patch) => {
+    setDraft(draftPresets.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const addPreset = () => {
+    setDraft([...draftPresets, { id: uid('preset'), name: 'Новый пресет', minutes: 60 }]);
+  };
+
+  const removePreset = (id) => {
+    setDraft(draftPresets.filter((p) => p.id !== id));
+  };
+
+  const resetToDefaults = () => {
+    setDraft(DEFAULT_PRESETS.map((p) => ({ ...p })));
+  };
+
+  const cancelPresetChanges = () => {
+    setDraftPresets(presets.map((p) => ({ ...p })));
+    setPresetsDirty(false);
+    setPresetError('');
+  };
+
+  const savePresets = async () => {
+    const cleaned = draftPresets.map((p) => {
+      const n = Math.round(Number(p.minutes));
+      return {
+        id: p.id,
+        name: String(p.name || '').trim() || 'Без названия',
+        minutes: Number.isFinite(n)
+          ? Math.min(LIMITS.MAX_PRESET_MINUTES, Math.max(LIMITS.MIN_PRESET_MINUTES, n))
+          : 60,
+      };
+    });
+    setSavingPresets(true);
+    setPresetError('');
+    try {
+      await onSavePresets(cleaned);
+      setDraftPresets(cleaned);
+      setPresetsDirty(false);
+    } catch (err) {
+      setPresetError(err?.message || 'Не удалось сохранить пресеты');
+    } finally {
+      setSavingPresets(false);
+    }
+  };
+
+  const askDeleteCustom = (sample) => {
+    askConfirm({
+      title: 'Удалить файл?',
+      message: `Файл «${sample.label}» будет удалён для всех пользователей вместе с черновиком рисунка на этом устройстве. Это действие нельзя отменить.`,
+      confirmLabel: 'Удалить',
+      danger: true,
+      onConfirm: () => onDeleteCustom(sample.id),
+    });
+  };
+
+  return (
+    <Modal open={open} onClose={handleClose} labelledBy={titleId} className="admin-modal">
+      <div className="modal-header admin-header">
+        <div>
+          <h2 id={titleId} className="modal-title">Админ-панель</h2>
+          <p className="modal-subtitle">Настройки общие для всех устройств и сохраняются на сервере</p>
+        </div>
+        <div className="admin-header-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm admin-logout-btn"
+            onClick={handleLogoutClick}
+            aria-label="Выйти из админ-панели"
+            title="Выйти из админ-панели"
+          >
+            <IconLogout size={16} />
+            <span className="admin-logout-label">Выйти</span>
+          </button>
+          <button type="button" className="icon-btn" onClick={handleClose} aria-label="Закрыть админ-панель">
+            <IconClose size={22} />
+          </button>
+        </div>
+      </div>
+
+      <div className="admin-tabs" role="tablist" aria-label="Разделы админ-панели">
+        <button
+          type="button"
+          role="tab"
+          id="admin-tab-samples"
+          aria-selected={tab === 'samples'}
+          aria-controls="admin-panel-samples"
+          className={`admin-tab${tab === 'samples' ? ' is-active' : ''}`}
+          onClick={() => setTab('samples')}
+        >
+          Образцы
+          <span className="admin-tab-count">{builtinSamples.length + customSamples.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="admin-tab-presets"
+          aria-selected={tab === 'presets'}
+          aria-controls="admin-panel-presets"
+          className={`admin-tab${tab === 'presets' ? ' is-active' : ''}`}
+          onClick={() => setTab('presets')}
+        >
+          Пресеты экзамена
+          <span className="admin-tab-count">{presets.length}</span>
+          {presetsDirty && <span className="admin-dirty-dot" title="Есть несохранённые изменения" />}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="admin-tab-updates"
+          aria-selected={tab === 'updates'}
+          aria-controls="admin-panel-updates"
+          className={`admin-tab${tab === 'updates' ? ' is-active' : ''}`}
+          onClick={() => setTab('updates')}
+        >
+          <IconReset size={14} />
+          Обновления
+          {updateDone && <span className="admin-tab-count">✓</span>}
+        </button>
+      </div>
+
+      {tab === 'samples' && (
+        <div id="admin-panel-samples" role="tabpanel" aria-labelledby="admin-tab-samples" className="admin-panel">
+          {serverError && (
+            <p className="form-note is-warning" role="status">
+              <IconAlert size={16} />
+              Нет связи с сервером — показаны последние сохранённые настройки. Изменения сейчас недоступны.
+            </p>
+          )}
+
+          <div className="admin-upload-card">
+            <div>
+              <h3>Загрузить свои бланки</h3>
+              <p>
+                JPG, PNG или WebP, до {formatBytes(LIMITS.MAX_UPLOAD_BYTES)}. Большие изображения
+                автоматически сжимаются до {LIMITS.MAX_IMAGE_SIDE} px по длинной стороне.
+                Загруженные файлы увидят все пользователи.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+            >
+              <IconUpload size={18} />
+              {uploading ? 'Обработка…' : 'Загрузить файлы'}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="visually-hidden"
+              tabIndex={-1}
+              onChange={handleFiles}
+            />
+          </div>
+
+          <section className="admin-section" aria-label="Мои файлы">
+            <div className="admin-section-head">
+              <h3>Мои файлы</h3>
+              <span className="admin-count">{customSamples.length}</span>
+            </div>
+            {customSamples.length === 0 ? (
+              <p className="admin-empty">
+                Вы ещё не загружали файлы. Нажмите «Загрузить файлы» — они появятся на экране выбора
+                у всех пользователей в разделе «Мои файлы».
+              </p>
+            ) : (
+              <ul className="admin-list">
+                {customSamples.map((sample) => (
+                  <li className="admin-row" key={sample.id}>
+                    <img className="admin-thumb" src={sample.url} alt="" draggable={false} />
+                    <div className="admin-row-info">
+                      <input
+                        className="input admin-name-input"
+                        defaultValue={sample.label}
+                        aria-label={`Название файла «${sample.label}»`}
+                        onBlur={(event) => {
+                          const value = event.target.value.trim() || 'Без названия';
+                          if (value !== sample.label) onRenameCustom(sample.id, value);
+                          event.target.value = value;
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          }
+                        }}
+                      />
+                      <span className="admin-row-meta">
+                        {sample.width && sample.height ? `${sample.width}×${sample.height} · ` : ''}
+                        {formatBytes(sample.size)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn is-danger"
+                      onClick={() => askDeleteCustom(sample)}
+                      aria-label={`Удалить файл «${sample.label}»`}
+                      title="Удалить файл"
+                    >
+                      <IconTrash size={18} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="admin-section" aria-label="Встроенные бланки">
+            <div className="admin-section-head">
+              <h3>Встроенные бланки</h3>
+              <span className="admin-count">
+                {builtinSamples.length - builtinSamples.filter((s) => hiddenSet.has(s.id)).length} из {builtinSamples.length}
+              </span>
+            </div>
+            <p className="admin-hint">Снимите переключатель, чтобы скрыть бланк с экрана выбора у всех пользователей.</p>
+            <ul className="admin-list">
+              {builtinSamples.map((sample) => {
+                const visible = !hiddenSet.has(sample.id);
+                return (
+                  <li className="admin-row" key={sample.id}>
+                    <img className="admin-thumb" src={sample.src} alt="" loading="lazy" draggable={false} />
+                    <div className="admin-row-info">
+                      <span className="admin-row-name">{sample.label}</span>
+                      <span className="admin-row-meta">{sample.group}</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={visible}
+                      aria-label={`Показывать бланк «${sample.label}»`}
+                      className={`switch${visible ? ' is-on' : ''}`}
+                      onClick={() => onToggleBuiltin(sample.id, !visible)}
+                      title={visible ? 'Скрыть из выбора' : 'Показывать в выборе'}
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        </div>
+      )}
+
+      {tab === 'presets' && (
+        <div id="admin-panel-presets" role="tabpanel" aria-labelledby="admin-tab-presets" className="admin-panel">
+          {serverError && (
+            <p className="form-note is-warning" role="status">
+              <IconAlert size={16} />
+              Нет связи с сервером — сохранить пресеты сейчас не получится.
+            </p>
+          )}
+          <div className="admin-presets-toolbar">
+            <p className="admin-hint">
+              Пресеты показываются в окне настройки времени. При выборе пресета окончание экзамена
+              рассчитывается автоматически от времени начала. Изменения увидят все пользователи
+              после нажатия «Сохранить пресеты».
+            </p>
+            <div className="admin-presets-actions">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={resetToDefaults}>
+                <IconReset size={16} />
+                Сбросить к стандартным
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={addPreset}>
+                <IconPlus size={16} />
+                Добавить пресет
+              </button>
+            </div>
+          </div>
+
+          {draftPresets.length === 0 ? (
+            <p className="admin-empty">
+              Пресетов пока нет. Нажмите «Добавить пресет», чтобы создать первый, — или верните
+              стандартный набор кнопкой «Сбросить к стандартным».
+            </p>
+          ) : (
+            <ul className="admin-list admin-preset-list">
+              {draftPresets.map((preset) => (
+                <li className="admin-row admin-preset-row" key={preset.id}>
+                  <div className="admin-preset-fields">
+                    <input
+                      className="input admin-preset-name"
+                      value={preset.name}
+                      placeholder="Название пресета"
+                      aria-label="Название пресета"
+                      onChange={(event) => updatePreset(preset.id, { name: event.target.value })}
+                      onBlur={(event) => {
+                        if (!event.target.value.trim()) updatePreset(preset.id, { name: 'Без названия' });
+                      }}
+                    />
+                    <label className="admin-minutes-field">
+                      <span className="visually-hidden">Длительность в минутах</span>
+                      <input
+                        className="input admin-minutes-input"
+                        type="number"
+                        inputMode="numeric"
+                        min={LIMITS.MIN_PRESET_MINUTES}
+                        max={LIMITS.MAX_PRESET_MINUTES}
+                        step={1}
+                        value={preset.minutes === 0 ? '' : preset.minutes}
+                        placeholder="мин"
+                        onFocus={(event) => event.target.select()}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          const n = raw === '' ? 0 : Math.floor(Number(raw));
+                          updatePreset(preset.id, {
+                            minutes: Number.isFinite(n)
+                              ? Math.max(0, Math.min(LIMITS.MAX_PRESET_MINUTES, n))
+                              : 0,
+                          });
+                        }}
+                        onBlur={() => {
+                          if (!preset.minutes || preset.minutes < LIMITS.MIN_PRESET_MINUTES) {
+                            updatePreset(preset.id, { minutes: 60 });
+                          }
+                        }}
+                      />
+                      <span className="admin-minutes-suffix" aria-hidden="true">мин</span>
+                    </label>
+                    <span className="admin-preset-formatted">
+                      {preset.minutes > 0 ? formatMinutes(preset.minutes) : '—'}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn is-danger"
+                      aria-label={`Удалить пресет «${preset.name || 'Без названия'}»`}
+                      title="Удалить пресет"
+                      onClick={() => removePreset(preset.id)}
+                    >
+                      <IconTrash size={18} />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {presetError && (
+            <p className="form-note is-error" role="alert">
+              <IconAlert size={16} /> {presetError}
+            </p>
+          )}
+
+          {presetsDirty ? (
+            <div className="admin-presets-footer">
+              <span className="admin-dirty-label">
+                <span className="admin-dirty-dot" aria-hidden="true" />
+                Есть несохранённые изменения
+              </span>
+              <div className="admin-presets-footer-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={cancelPresetChanges}
+                  disabled={savingPresets}
+                >
+                  Отменить изменения
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={savePresets}
+                  disabled={savingPresets}
+                >
+                  {savingPresets ? 'Сохранение…' : 'Сохранить пресеты'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="admin-footer-note">Изменения сохраняются на сервере и применяются у всех пользователей.</p>
+          )}
+        </div>
+      )}
+
+      {tab === 'updates' && (
+        <div id="admin-panel-updates" role="tabpanel" aria-labelledby="admin-tab-updates" className="admin-panel">
+          {serverError && !updateApplying && !updateChecking && (
+            <p className="form-note is-warning" role="status">
+              <IconAlert size={16} />
+              Нет связи с сервером — проверка и установка обновлений сейчас недоступны.
+            </p>
+          )}
+
+          <div className="update-card">
+            <div className="update-card-head">
+              <div>
+                <h3 className="update-heading">Версия приложения</h3>
+                {updateInfo ? (
+                  <p className="update-current">
+                    {updateInfo.current?.version ? `Версия ${updateInfo.current.version}` : 'Версия не определена'}
+                    {updateInfo.current?.isGitRepo && (
+                      <>
+                        {' · '}{updateInfo.current.branch ? `ветка ${updateInfo.current.branch}` : 'ветка не определена'}
+                        {updateInfo.current.shortCommit ? ` · коммит ${updateInfo.current.shortCommit}` : ''}
+                      </>
+                    )}
+                    {updateInfo.current?.subject ? ` — ${updateInfo.current.subject}` : ''}
+                  </p>
+                ) : (
+                  <p className="update-current">
+                    Нажмите «Проверить обновления», чтобы узнать, есть ли новые изменения на GitHub.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={checkUpdates}
+                disabled={updateChecking || updateApplying}
+              >
+                <IconReset size={16} />
+                {updateChecking ? 'Проверка…' : 'Проверить обновления'}
+              </button>
+            </div>
+
+            {updateError && (
+              <p className="form-note is-error" role="alert">
+                <IconAlert size={16} /> {updateError}
+              </p>
+            )}
+
+            {updateDone && (
+              <p className="form-note is-success" role="status">
+                <IconCheck size={16} /> Обновление установлено. Страница перезагрузится…
+              </p>
+            )}
+
+            {updateInfo && !updateApplying && !updateDone && (
+              updateInfo.updateAvailable ? (
+                <div className="update-available">
+                  <div className="update-available-head">
+                    <div>
+                      <strong className="update-available-title">
+                        Доступно обновление{updateInfo.behind > 1 ? ` (${updateInfo.behind} ${pluralCommits(updateInfo.behind)})` : ''}
+                      </strong>
+                      <p className="update-hint">
+                        Изменения будут скачаны из GitHub, проект пересоберётся и сервер перезапустится.
+                        Бланки, пресеты и файлы в <code>server-data</code> сохранятся.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={applyUpdate}
+                      disabled={updateChecking || updateInfo.dirty}
+                    >
+                      <IconDownload size={16} />
+                      Обновить сейчас
+                    </button>
+                  </div>
+                  {updateInfo.dirty && (
+                    <p className="form-note is-warning">
+                      <IconAlert size={16} />
+                      На сервере есть несохранённые изменения файлов проекта — обновление недоступно до их коммита или отмены.
+                    </p>
+                  )}
+                  {updateInfo.commits?.length > 0 && (
+                    <ul className="update-commit-list">
+                      {updateInfo.commits.map((commit) => (
+                        <li key={commit.commit}>
+                          <code title={commit.commit}>{commit.shortCommit}</code>
+                          <span className="update-commit-subject">{commit.subject}</span>
+                          <span className="update-commit-date">{formatCommitDate(commit.date)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <p className="form-note is-success update-ok" role="status">
+                  <IconCheck size={16} />
+                  Установлена последняя версия
+                  {updateInfo.checkedAt ? ` (проверено ${new Date(updateInfo.checkedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })})` : ''}.
+                </p>
+              )
+            )}
+
+            {updateInfo?.lastUpdate && !updateApplying && !updateDone && (
+              <p className="update-last">
+                Последнее обновление: {formatUpdateDate(updateInfo.lastUpdate.at)}
+                {updateInfo.lastUpdate.ok
+                  ? ` — успешно${updateInfo.lastUpdate.toShort ? `, коммит ${updateInfo.lastUpdate.toShort}` : ''}`
+                  : ` — ошибка: ${updateInfo.lastUpdate.error || 'неизвестная ошибка'}`}
+              </p>
+            )}
+          </div>
+
+          {updateApplying && (
+            <div className="update-progress" role="status" aria-live="polite">
+              <div className="update-progress-head">
+                <span className="spinner spinner-sm" aria-hidden="true" />
+                <strong>{UPDATE_PHASE_LABELS[updatePhase] || 'Выполняется обновление…'}</strong>
+              </div>
+              <p className="update-hint">
+                Не закрывайте страницу: после сборки сервер перезапустится, и страница обновится автоматически.
+              </p>
+              {updateLog && <pre className="update-log">{updateLog}</pre>}
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}

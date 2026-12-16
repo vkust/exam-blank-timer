@@ -1,0 +1,605 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  BUILTIN_SAMPLES, DEFAULT_PRESETS, LIMITS,
+} from '../src/config.js';
+import { UpdateManager } from './updater.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dist = path.join(root, 'dist');
+const dataDir = path.resolve(process.env.DATA_DIR || path.join(root, 'server-data'));
+const uploadsDir = path.join(dataDir, 'uploads');
+const stateFile = path.join(dataDir, 'state.json');
+const port = Number(process.env.PORT || 4173);
+const host = process.env.HOST || '0.0.0.0';
+
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'exam-admin';
+if (!process.env.ADMIN_PASSWORD) {
+  console.warn('Внимание: переменная ADMIN_PASSWORD не задана, используется пароль по умолчанию «exam-admin».');
+}
+
+const BUILTIN_IDS = new Set(BUILTIN_SAMPLES.map((s) => s.id));
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
+
+const tokenSecret = crypto.createHash('sha256')
+  .update(`exam-admin-token:${ADMIN_PASSWORD}:${process.env.SESSION_SECRET || ''}`)
+  .digest();
+
+if (!fs.existsSync(path.join(dist, 'index.html'))) {
+  console.error('Папка dist не собрана. Сначала выполните: npm run build');
+  process.exit(1);
+}
+fs.mkdirSync(uploadsDir, { recursive: true });
+
+// ---------- Состояние ----------
+
+function defaultState() {
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
+    hiddenBuiltins: [],
+    customSamples: [],
+  };
+}
+
+function sanitizePresets(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  const usedIds = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 80) : `preset-${crypto.randomUUID()}`;
+    while (usedIds.has(id)) id = `${id}-${Math.floor(Math.random() * 1000)}`;
+    usedIds.add(id);
+    const name = typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim().slice(0, 100)
+      : 'Без названия';
+    const n = Math.round(Number(item.minutes));
+    if (!Number.isFinite(n)) return null;
+    if (n < LIMITS.MIN_PRESET_MINUTES || n > LIMITS.MAX_PRESET_MINUTES) return null;
+    out.push({ id, name, minutes: n });
+  }
+  if (out.length > 100) return null;
+  return out;
+}
+
+function sanitizeStoredState(raw) {
+  const base = defaultState();
+  if (!raw || typeof raw !== 'object') return base;
+  // Время экзамена хранится локально в каждом браузере и на сервер не попадает.
+  const presets = sanitizePresets(raw.presets) ?? base.presets;
+  const hiddenBuiltins = Array.isArray(raw.hiddenBuiltins)
+    ? [...new Set(raw.hiddenBuiltins.filter((id) => BUILTIN_IDS.has(id)))]
+    : [];
+  const customSamples = Array.isArray(raw.customSamples)
+    ? raw.customSamples
+      .filter((s) => s && typeof s.id === 'string' && /^[a-z0-9-]+$/i.test(s.id))
+      .filter((s) => fs.existsSync(path.join(uploadsDir, s.id)))
+      .map((s) => ({
+        id: s.id,
+        label: typeof s.label === 'string' && s.label.trim() ? s.label.trim().slice(0, 200) : 'Без названия',
+        width: Number.isFinite(Number(s.width)) ? Number(s.width) : null,
+        height: Number.isFinite(Number(s.height)) ? Number(s.height) : null,
+        size: Number.isFinite(Number(s.size)) ? Number(s.size) : 0,
+        mime: typeof s.mime === 'string' ? s.mime : 'image/jpeg',
+        createdAt: Number.isFinite(Number(s.createdAt)) ? Number(s.createdAt) : Date.now(),
+      }))
+    : [];
+  return {
+    version: Number.isInteger(raw.version) && raw.version > 0 ? raw.version : 1,
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : Date.now(),
+    presets,
+    hiddenBuiltins,
+    customSamples,
+  };
+}
+
+let state;
+if (fs.existsSync(stateFile)) {
+  try {
+    state = sanitizeStoredState(JSON.parse(fs.readFileSync(stateFile, 'utf8')));
+  } catch (err) {
+    const backup = `${stateFile}.corrupt-${Date.now()}`;
+    fs.renameSync(stateFile, backup);
+    console.error(`Файл состояния повреждён (${err.message}), сохранён в ${path.basename(backup)}. Используются настройки по умолчанию.`);
+    state = defaultState();
+  }
+} else {
+  state = defaultState();
+}
+
+async function saveState(next) {
+  const tmp = `${stateFile}.tmp-${process.pid}-${Date.now()}`;
+  await fsp.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
+  await fsp.rename(tmp, stateFile);
+}
+
+function publicState() {
+  return {
+    version: state.version,
+    updatedAt: state.updatedAt,
+    presets: state.presets,
+    hiddenBuiltins: state.hiddenBuiltins,
+    customSamples: state.customSamples.map((s) => ({
+      id: s.id,
+      label: s.label,
+      width: s.width,
+      height: s.height,
+      size: s.size,
+      createdAt: s.createdAt,
+      url: `api/uploads/${s.id}`,
+    })),
+  };
+}
+
+// Очередь изменений, чтобы параллельные запросы не перетирали друг друга.
+let mutationQueue = Promise.resolve();
+
+function mutate(mutator) {
+  const run = mutationQueue.then(async () => {
+    const draft = structuredClone(state);
+    const shouldCommit = await mutator(draft);
+    if (shouldCommit !== false) {
+      draft.version = state.version + 1;
+      draft.updatedAt = Date.now();
+      await saveState(draft);
+      state = draft;
+      broadcast();
+    }
+    return publicState();
+  });
+  mutationQueue = run.catch(() => {});
+  return run;
+}
+
+// ---------- SSE ----------
+
+const sseClients = new Set();
+
+function broadcast() {
+  if (sseClients.size === 0) return;
+  const payload = `event: state\ndata: ${JSON.stringify(publicState())}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(payload); } catch { sseClients.delete(res); }
+  }
+}
+
+setInterval(() => {
+  for (const res of sseClients) {
+    try { res.write(': ping\n\n'); } catch { sseClients.delete(res); }
+  }
+}, 25000).unref();
+
+// ---------- Обновления из GitHub ----------
+
+let restartScheduled = false;
+
+function scheduleRestart() {
+  if (restartScheduled) return;
+  restartScheduled = true;
+  // Даём клиенту увидеть статус завершения, затем перезапускаем сервер.
+  setTimeout(() => {
+    for (const res of sseClients) {
+      try { res.end(); } catch { /* ignore */ }
+    }
+    sseClients.clear();
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      // При запуске через npm start (scripts/start.mjs) супервизор поднимет сервер заново.
+      if (process.env.EXAM_SUPERVISED === '1') {
+        process.exit(75);
+      }
+      // Резервный вариант при прямом запуске `node scripts/server.mjs`.
+      try {
+        const child = spawn(process.execPath, [path.join(root, 'scripts', 'server.mjs')], {
+          cwd: root,
+          env: { ...process.env },
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.unref();
+      } catch (err) {
+        console.error('Не удалось перезапустить сервер:', err);
+      }
+      setTimeout(() => process.exit(0), 250);
+    };
+    server.close(finish);
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    setTimeout(finish, 2500).unref();
+  }, 1200);
+}
+
+const updateManager = new UpdateManager({ root, dataDir, restart: scheduleRestart });
+
+function handleEvents(req, res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.write('retry: 3000\n\n');
+  res.write(`event: state\ndata: ${JSON.stringify(publicState())}\n\n`);
+  sseClients.add(res);
+  req.on('close', () => sseClients.delete(res));
+}
+
+// ---------- Авторизация ----------
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function signExp(exp) {
+  return crypto.createHmac('sha256', tokenSecret).update(String(exp)).digest('hex');
+}
+
+function passwordMatches(input) {
+  const a = crypto.createHash('sha256').update(String(input)).digest('hex');
+  const b = crypto.createHash('sha256').update(ADMIN_PASSWORD).digest('hex');
+  return safeEqual(a, b);
+}
+
+function isAuthorized(req) {
+  const header = req.headers.authorization || '';
+  const m = /^Bearer (\d{10,})\.([0-9a-f]{64})$/.exec(header);
+  if (!m) return false;
+  const exp = Number(m[1]);
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+  return safeEqual(m[2], signExp(exp));
+}
+
+const loginAttempts = new Map();
+
+function checkLoginRate(ip) {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || entry.resetAt < now) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= 10;
+}
+
+// ---------- HTTP-утилиты ----------
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new HttpError(413, 'Слишком большой запрос'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', () => reject(new HttpError(400, 'Ошибка чтения запроса')));
+  });
+}
+
+async function readJson(req) {
+  const raw = await readBody(req, 512 * 1024);
+  if (raw.length === 0) return {};
+  try {
+    const parsed = JSON.parse(raw.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not object');
+    return parsed;
+  } catch {
+    throw new HttpError(400, 'Некорректный JSON');
+  }
+}
+
+function detectImageMime(buf) {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return 'image/png';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (buf.length >= 6 && (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')) return 'image/gif';
+  return null;
+}
+
+function requireAdmin(req, res) {
+  if (isAuthorized(req)) return true;
+  sendJson(res, 401, { error: 'Требуется пароль администратора' });
+  return false;
+}
+
+function decodeHeader(value, fallback) {
+  if (typeof value !== 'string' || !value) return fallback;
+  try {
+    const decoded = decodeURIComponent(value).trim();
+    return decoded ? decoded.slice(0, 200) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseIntParam(value, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const r = Math.round(n);
+  return r >= min && r <= max ? r : null;
+}
+
+// ---------- API ----------
+
+async function handleApi(req, res, url) {
+  const { pathname } = url;
+  const method = req.method || 'GET';
+
+  if (pathname === '/api/state' && method === 'GET') {
+    sendJson(res, 200, publicState());
+    return;
+  }
+
+  if (pathname === '/api/events' && method === 'GET') {
+    handleEvents(req, res);
+    return;
+  }
+
+  const uploadMatch = /^\/api\/uploads\/([a-z0-9-]+)$/i.exec(pathname);
+  if (uploadMatch && (method === 'GET' || method === 'HEAD')) {
+    const sample = state.customSamples.find((s) => s.id === uploadMatch[1]);
+    if (!sample) {
+      sendJson(res, 404, { error: 'Файл не найден' });
+      return;
+    }
+    const filePath = path.join(uploadsDir, sample.id);
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        sendJson(res, 404, { error: 'Файл не найден' });
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': sample.mime || 'application/octet-stream',
+        'Content-Length': data.length,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      if (method === 'HEAD') res.end();
+      else res.end(data);
+    });
+    return;
+  }
+
+  if (pathname === '/api/admin/login' && method === 'POST') {
+    const ip = req.socket.remoteAddress || 'unknown';
+    if (!checkLoginRate(ip)) {
+      sendJson(res, 429, { error: 'Слишком много попыток. Попробуйте через несколько минут.' });
+      return;
+    }
+    const body = await readJson(req);
+    if (typeof body.password !== 'string' || !passwordMatches(body.password)) {
+      sendJson(res, 401, { error: 'Неверный пароль' });
+      return;
+    }
+    loginAttempts.delete(ip);
+    const exp = Date.now() + TOKEN_TTL_MS;
+    sendJson(res, 200, { token: `${exp}.${signExp(exp)}`, expiresAt: exp });
+    return;
+  }
+
+  if (pathname === '/api/admin/update/check' && method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    const result = await updateManager.check();
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === '/api/admin/update/apply' && method === 'POST') {
+    if (!requireAdmin(req, res)) return;
+    const result = await updateManager.start();
+    sendJson(res, result.started ? 202 : 200, result);
+    return;
+  }
+
+  if (pathname === '/api/admin/update/status' && method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    const result = await updateManager.getStatus();
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === '/api/admin/presets' && method === 'PUT') {
+    if (!requireAdmin(req, res)) return;
+    const body = await readJson(req);
+    const presets = sanitizePresets(body.presets);
+    if (!presets) throw new HttpError(400, 'Некорректный список пресетов');
+    const next = await mutate((draft) => { draft.presets = presets; });
+    sendJson(res, 200, next);
+    return;
+  }
+
+  if (pathname === '/api/admin/hidden' && method === 'PUT') {
+    if (!requireAdmin(req, res)) return;
+    const body = await readJson(req);
+    if (!Array.isArray(body.hiddenBuiltins)) throw new HttpError(400, 'Некорректный список бланков');
+    const hidden = [...new Set(body.hiddenBuiltins.filter((id) => typeof id === 'string' && BUILTIN_IDS.has(id)))];
+    const next = await mutate((draft) => { draft.hiddenBuiltins = hidden; });
+    sendJson(res, 200, next);
+    return;
+  }
+
+  if (pathname === '/api/admin/samples' && method === 'POST') {
+    if (!requireAdmin(req, res)) return;
+    const buf = await readBody(req, MAX_UPLOAD_BYTES);
+    if (buf.length === 0) throw new HttpError(400, 'Пустой файл');
+    const mime = detectImageMime(buf);
+    if (!mime) throw new HttpError(415, 'Поддерживаются только изображения JPG, PNG, WebP или GIF');
+    const id = `f-${crypto.randomUUID()}`;
+    const label = decodeHeader(req.headers['x-file-label'], 'Без названия');
+    const width = parseIntParam(req.headers['x-image-width'], 1, 50000);
+    const height = parseIntParam(req.headers['x-image-height'], 1, 50000);
+    const filePath = path.join(uploadsDir, id);
+    await fsp.writeFile(filePath, buf);
+    try {
+      const next = await mutate((draft) => {
+        draft.customSamples.push({
+          id, label, width, height, size: buf.length, mime, createdAt: Date.now(),
+        });
+      });
+      sendJson(res, 201, next);
+    } catch (err) {
+      fsp.unlink(filePath).catch(() => {});
+      throw err;
+    }
+    return;
+  }
+
+  const sampleMatch = /^\/api\/admin\/samples\/([a-z0-9-]+)$/i.exec(pathname);
+  if (sampleMatch) {
+    if (!requireAdmin(req, res)) return;
+    const id = sampleMatch[1];
+    if (method === 'PATCH') {
+      const body = await readJson(req);
+      if (typeof body.label !== 'string' || !body.label.trim()) throw new HttpError(400, 'Укажите название файла');
+      const label = body.label.trim().slice(0, 200);
+      let found = false;
+      const next = await mutate((draft) => {
+        const item = draft.customSamples.find((s) => s.id === id);
+        if (!item) throw new HttpError(404, 'Файл не найден');
+        item.label = label;
+        found = true;
+      });
+      if (!found) throw new HttpError(404, 'Файл не найден');
+      sendJson(res, 200, next);
+      return;
+    }
+    if (method === 'DELETE') {
+      let removed = false;
+      const next = await mutate((draft) => {
+        const idx = draft.customSamples.findIndex((s) => s.id === id);
+        if (idx === -1) throw new HttpError(404, 'Файл не найден');
+        draft.customSamples.splice(idx, 1);
+        removed = true;
+      });
+      if (!removed) throw new HttpError(404, 'Файл не найден');
+      fsp.unlink(path.join(uploadsDir, id)).catch(() => {});
+      sendJson(res, 200, next);
+      return;
+    }
+  }
+
+  sendJson(res, 404, { error: 'Метод API не найден' });
+}
+
+// ---------- Статика ----------
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+};
+
+function serveStatic(req, res, url) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' });
+    res.end('Method Not Allowed');
+    return;
+  }
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad request');
+    return;
+  }
+  if (urlPath === '/') urlPath = '/index.html';
+  const filePath = path.normalize(path.join(dist, urlPath));
+  if (filePath !== dist && !filePath.startsWith(dist + path.sep)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+  fs.stat(filePath, (statErr, stat) => {
+    if (statErr || !stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('404');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Cache-Control': ext === '.html' || ext === '.js' || ext === '.css' || path.basename(filePath) === 'sw.js'
+        ? 'no-cache'
+        : 'public, max-age=86400',
+    });
+    if (req.method === 'HEAD') res.end();
+    else fs.createReadStream(filePath).pipe(res);
+  });
+}
+
+// ---------- Сервер ----------
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', 'http://localhost');
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+    try {
+      await handleApi(req, res, url);
+    } catch (err) {
+      if (res.headersSent) {
+        try { res.end(); } catch { /* ignore */ }
+        return;
+      }
+      const status = Number.isInteger(err?.status) ? err.status : 500;
+      if (status === 500) console.error('Ошибка API:', err);
+      const message = status === 500 ? 'Внутренняя ошибка сервера' : (err?.message || 'Ошибка запроса');
+      sendJson(res, status, { error: message });
+    }
+    return;
+  }
+  serveStatic(req, res, url);
+});
+
+server.listen(port, host, () => {
+  console.log(`Сервер запущен: http://localhost:${port}/`);
+  console.log(`Данные: ${dataDir}`);
+  if (!process.env.ADMIN_PASSWORD) {
+    console.log('Пароль админ-панели: exam-admin (измените переменной окружения ADMIN_PASSWORD)');
+  }
+});

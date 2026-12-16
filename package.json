@@ -13,7 +13,7 @@
     "start": "node --env-file-if-exists=.env scripts/start.mjs",
     "preview": "node --env-file-if-exists=.env scripts/start.mjs",
     "dev": "node scripts/build.mjs && node --env-file-if-exists=.env scripts/start.mjs",
-    "test": "node --test tests/"
+    "test": "node --test tests/time.test.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

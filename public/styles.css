@@ -2110,25 +2110,31 @@ button:disabled {
 .tb-card-clock {
   flex: 0 1 auto;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
   min-width: clamp(150px, 17vw, 260px);
 }
 
 .tb-label {
   display: block;
+  width: 100%;
   font-size: clamp(9px, 0.95vw, 14px);
   font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
+  text-align: center;
   color: var(--tb-muted);
 }
 
-.tb-clock {
-  font-size: clamp(2.2rem, 5vw, 5rem);
+.tb-clock,
+.tb-schedule-value {
+  display: block;
+  font-size: clamp(2rem, 4.2vw, 4.2rem);
   font-weight: 800;
   line-height: 1;
   color: var(--tb-text);
+  text-align: center;
 }
 
 .tb-schedule-item {
@@ -2136,13 +2142,6 @@ button:disabled {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-}
-
-.tb-schedule-value {
-  font-size: clamp(1.6rem, 3.2vw, 3.2rem);
-  font-weight: 800;
-  line-height: 1;
-  color: var(--tb-text);
 }
 
 .tb-schedule-sep {
@@ -2183,9 +2182,6 @@ button:disabled {
   }
 
   .tb-card-clock {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
     min-width: 0;
     width: 100%;
   }

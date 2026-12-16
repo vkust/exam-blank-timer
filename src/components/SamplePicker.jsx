@@ -4,15 +4,24 @@ import SampleThumbnail from './SampleThumbnail.jsx';
 import { LABELS } from '../config.js';
 
 function SampleCard({ sample, onSelect }) {
+  const isLocal = sample.type === 'local';
   return (
     <button
       type="button"
       className="sample-card"
       onClick={() => onSelect(sample.key)}
-      aria-label={`Открыть образец: ${sample.label}`}
+      aria-label={`Открыть образец: ${sample.label}${isLocal ? ' (локальный файл, только в этом браузере)' : ''}`}
     >
       <span className="sample-thumb">
         <SampleThumbnail sample={sample} />
+        {isLocal && (
+          <span
+            className="sample-local-badge"
+            title="Файл загружен локально и виден только в этом браузере"
+          >
+            локально
+          </span>
+        )}
       </span>
       <span className="sample-label">{sample.label}</span>
     </button>

@@ -9,6 +9,7 @@ import AdminPanel from './components/AdminPanel.jsx';
 import AdminLoginModal from './components/AdminLoginModal.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
 import BigTimePanel from './components/BigTimePanel.jsx';
+import SampleEditorModal from './components/SampleEditorModal.jsx';
 import {
   BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
 } from './config.js';
@@ -36,6 +37,7 @@ function defaultClientState() {
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     timeBoard: { ...DEFAULT_TIME_BOARD },
     hiddenBuiltins: [],
+    builtinLabels: {},
     builtinEdits: {},
     customSamples: [],
   };
@@ -47,6 +49,17 @@ function normalizeBuiltinEdits(raw) {
   for (const [id, edit] of Object.entries(raw)) {
     if (!BUILTIN_KEYS.has(id)) continue;
     const clean = normalizeBuiltinEdit(edit);
+    if (clean) out[id] = clean;
+  }
+  return out;
+}
+
+function normalizeBuiltinLabels(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, label] of Object.entries(raw)) {
+    if (!BUILTIN_KEYS.has(id) || typeof label !== 'string') continue;
+    const clean = label.trim().slice(0, 200);
     if (clean) out[id] = clean;
   }
   return out;
@@ -87,6 +100,9 @@ function normalizePresets(raw) {
 function normalizeClientState(raw) {
   const base = defaultClientState();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const customEditsRaw = raw.customEdits && typeof raw.customEdits === 'object' && !Array.isArray(raw.customEdits)
+    ? raw.customEdits
+    : {};
   return {
     version: Number.isFinite(Number(raw.version)) ? Number(raw.version) : 0,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
@@ -95,6 +111,7 @@ function normalizeClientState(raw) {
     hiddenBuiltins: Array.isArray(raw.hiddenBuiltins)
       ? [...new Set(raw.hiddenBuiltins.filter((id) => typeof id === 'string' && BUILTIN_KEYS.has(id)))]
       : [],
+    builtinLabels: normalizeBuiltinLabels(raw.builtinLabels),
     builtinEdits: normalizeBuiltinEdits(raw.builtinEdits),
     customSamples: Array.isArray(raw.customSamples)
       ? raw.customSamples
@@ -108,6 +125,7 @@ function normalizeClientState(raw) {
           width: Number(s.width) || 0,
           height: Number(s.height) || 0,
           createdAt: Number(s.createdAt) || 0,
+          edit: normalizeBuiltinEdit(customEditsRaw[s.id]),
         }))
       : [],
   };
@@ -145,6 +163,7 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
   const [bigBoardOpen, setBigBoardOpen] = useState(false);
+  const [editingSample, setEditingSample] = useState(null);
 
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -271,15 +290,17 @@ export default function App() {
   const globalCustomSamples = globalState.customSamples;
 
   const builtinEdits = globalState.builtinEdits;
+  const builtinLabels = globalState.builtinLabels;
   const builtinAll = useMemo(
     () => BUILTIN_SAMPLES.map((s) => ({
       ...s,
+      label: builtinLabels?.[s.id] || s.label,
       key: `builtin:${s.id}`,
       src: s.file,
       type: 'builtin',
       edit: builtinEdits?.[s.id] || null,
     })),
-    [builtinEdits],
+    [builtinEdits, builtinLabels],
   );
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const visibleBuiltins = useMemo(
@@ -298,6 +319,7 @@ export default function App() {
       size: c.size,
       width: c.width,
       height: c.height,
+      edit: c.edit || null,
     })),
     [globalCustomSamples],
   );
@@ -380,6 +402,8 @@ export default function App() {
     uploadingRef.current = false;
     setUploading(false);
     if (added > 0) {
+      // После загрузки через админку автоматически открываем новый файл на основном экране.
+      if (fromAdmin) setAdminOpen(false);
       notify(
         added === 1
           ? (fromAdmin ? 'Файл добавлен' : 'Файл загружен')
@@ -426,6 +450,8 @@ export default function App() {
     pendingRef.current = null;
     if (pending?.type === 'upload') {
       uploadFilesWithToken(pending.files, { select: pending.select, fromAdmin: pending.fromAdmin }, tokenObj.token);
+    } else if (pending?.type === 'edit-sample') {
+      setEditingSample(pending.sample);
     } else {
       setAdminOpen(true);
     }
@@ -475,17 +501,39 @@ export default function App() {
     }
   }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
 
-  const handleSaveBuiltinEdit = useCallback(async (id, edit) => {
+  const handleOpenSampleEditor = useCallback((sample) => {
+    if (!sample) return;
+    if (adminToken && adminToken.expiresAt > Date.now()) {
+      setEditingSample(sample);
+    } else {
+      pendingRef.current = { type: 'edit-sample', sample };
+      setLoginNotice('Для редактирования бланка нужен пароль администратора');
+      setLoginOpen(true);
+    }
+  }, [adminToken]);
+
+  const handleSaveSampleEdit = useCallback(async (sample, edit) => {
+    if (!sample) return;
     try {
       const token = getTokenOrThrow();
-      const next = await api.saveBuiltinEdit(id, edit, token);
+      const next = await api.saveSampleEdit(sample.id, edit, token);
       applyServerState(next);
-      notify(edit ? 'Бланк отредактирован' : 'Правки бланка сброшены', 'success');
+      notify(edit ? 'Параметры бланка сохранены' : 'Правки бланка сброшены', 'success');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) handleAuthError(err);
       throw err;
     }
   }, [getTokenOrThrow, applyServerState, handleAuthError, notify]);
+
+  const handleRenameBuiltin = useCallback(async (id, label) => {
+    try {
+      const token = getTokenOrThrow();
+      const next = await api.renameBuiltin(id, label, token);
+      applyServerState(next);
+    } catch (err) {
+      handleAuthError(err, 'Не удалось переименовать бланк');
+    }
+  }, [getTokenOrThrow, applyServerState, handleAuthError]);
 
   const handleSaveTimeBoard = useCallback(async (next) => {
     try {
@@ -647,6 +695,7 @@ export default function App() {
             notify={notify}
             onRemoveSelected={() => setSelectedKey(null)}
             onUploadClick={() => fileInputRef.current?.click()}
+            onEditSample={() => handleOpenSampleEditor(selectedSample)}
           />
         ) : (
           <SamplePicker
@@ -696,21 +745,31 @@ export default function App() {
         builtinSamples={builtinAll}
         hiddenIds={hiddenIds}
         onToggleBuiltin={handleToggleBuiltin}
+        onRenameBuiltin={handleRenameBuiltin}
+        onEditSample={handleOpenSampleEditor}
         customSamples={globalCustomSamples}
         uploading={uploading}
-        onUploadFiles={(files) => requestUploadFiles(files, { select: false, fromAdmin: true })}
+        onUploadFiles={(files) => requestUploadFiles(files, { select: true, fromAdmin: true })}
         onRenameCustom={handleRenameCustom}
         onDeleteCustom={handleDeleteCustom}
         presets={presets}
         onSavePresets={handleSavePresets}
         timeBoard={timeBoard}
         onSaveTimeBoard={handleSaveTimeBoard}
-        onSaveBuiltinEdit={handleSaveBuiltinEdit}
         askConfirm={askConfirm}
         serverError={!serverOnline}
         onCheckUpdates={handleCheckUpdates}
         onApplyUpdate={handleApplyUpdate}
         onUpdateStatus={handleUpdateStatus}
+      />
+
+      <SampleEditorModal
+        open={Boolean(editingSample)}
+        sample={editingSample}
+        onClose={() => setEditingSample(null)}
+        onSave={async (edit) => {
+          await handleSaveSampleEdit(editingSample, edit);
+        }}
       />
 
       <BigTimePanel

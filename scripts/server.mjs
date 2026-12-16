@@ -46,9 +46,25 @@ function defaultState() {
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     timeBoard: { ...DEFAULT_TIME_BOARD },
     hiddenBuiltins: [],
+    builtinLabels: {},
     builtinEdits: {},
+    customEdits: {},
     customSamples: [],
   };
+}
+
+const BUILTIN_DEFAULT_LABELS = new Map(BUILTIN_SAMPLES.map((s) => [s.id, s.label]));
+
+function sanitizeBuiltinLabels(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, label] of Object.entries(raw)) {
+    if (!BUILTIN_IDS.has(id) || typeof label !== 'string') continue;
+    const clean = label.trim().slice(0, 200);
+    if (!clean || clean === BUILTIN_DEFAULT_LABELS.get(id)) continue;
+    out[id] = clean;
+  }
+  return out;
 }
 
 function roundCropValue(value) {
@@ -148,6 +164,7 @@ function sanitizeStoredState(raw) {
   // Время экзамена хранится локально в каждом браузере и на сервер не попадает.
   const presets = sanitizePresets(raw.presets) ?? base.presets;
   const timeBoard = sanitizeTimeBoard(raw.timeBoard) ?? base.timeBoard;
+  const builtinLabels = sanitizeBuiltinLabels(raw.builtinLabels);
   const builtinEdits = sanitizeBuiltinEdits(raw.builtinEdits);
   const hiddenBuiltins = Array.isArray(raw.hiddenBuiltins)
     ? [...new Set(raw.hiddenBuiltins.filter((id) => BUILTIN_IDS.has(id)))]
@@ -166,13 +183,24 @@ function sanitizeStoredState(raw) {
         createdAt: Number.isFinite(Number(s.createdAt)) ? Number(s.createdAt) : Date.now(),
       }))
     : [];
+  const customIds = new Set(customSamples.map((s) => s.id));
+  const customEdits = {};
+  if (raw.customEdits && typeof raw.customEdits === 'object' && !Array.isArray(raw.customEdits)) {
+    for (const [id, edit] of Object.entries(raw.customEdits)) {
+      if (!customIds.has(id)) continue;
+      const clean = sanitizeBuiltinEdit(edit);
+      if (clean) customEdits[id] = clean;
+    }
+  }
   return {
     version: Number.isInteger(raw.version) && raw.version > 0 ? raw.version : 1,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : Date.now(),
     presets,
     timeBoard,
     hiddenBuiltins,
+    builtinLabels,
     builtinEdits,
+    customEdits,
     customSamples,
   };
 }
@@ -204,7 +232,9 @@ function publicState() {
     presets: state.presets,
     timeBoard: state.timeBoard,
     hiddenBuiltins: state.hiddenBuiltins,
+    builtinLabels: state.builtinLabels || {},
     builtinEdits: state.builtinEdits || {},
+    customEdits: state.customEdits || {},
     customSamples: state.customSamples.map((s) => ({
       id: s.id,
       label: s.label,
@@ -524,11 +554,33 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  const builtinEditMatch = /^\/api\/admin\/builtin-edits\/([a-z0-9-]+)$/i.exec(pathname);
-  if (builtinEditMatch && method === 'PUT') {
+  const builtinSampleMatch = /^\/api\/admin\/builtin-samples\/([a-z0-9-]+)$/i.exec(pathname);
+  if (builtinSampleMatch && method === 'PATCH') {
     if (!requireAdmin(req, res)) return;
-    const id = builtinEditMatch[1];
+    const id = builtinSampleMatch[1];
     if (!BUILTIN_IDS.has(id)) throw new HttpError(404, 'Встроенный бланк не найден');
+    const body = await readJson(req);
+    if (typeof body.label !== 'string' || !body.label.trim()) throw new HttpError(400, 'Укажите название бланка');
+    const label = body.label.trim().slice(0, 200);
+    const next = await mutate((draft) => {
+      const labels = { ...(draft.builtinLabels || {}) };
+      if (label === BUILTIN_DEFAULT_LABELS.get(id)) delete labels[id];
+      else labels[id] = label;
+      draft.builtinLabels = labels;
+    });
+    sendJson(res, 200, next);
+    return;
+  }
+
+  // Единый эндпоинт правки кадра/масштаба для встроенных и загруженных бланков.
+  // Старый путь builtin-edits/:id оставлен для обратной совместимости.
+  const sampleEditMatch = /^\/api\/admin\/(?:sample-edits|builtin-edits)\/([a-z0-9-]+)$/i.exec(pathname);
+  if (sampleEditMatch && method === 'PUT') {
+    if (!requireAdmin(req, res)) return;
+    const id = sampleEditMatch[1];
+    const isBuiltin = BUILTIN_IDS.has(id);
+    const isCustom = state.customSamples.some((s) => s.id === id);
+    if (!isBuiltin && !isCustom) throw new HttpError(404, 'Бланк не найден');
     const body = await readJson(req);
     let cleanEdit = null;
     if (body.edit != null) {
@@ -536,10 +588,17 @@ async function handleApi(req, res, url) {
       if (!cleanEdit) throw new HttpError(400, 'Некорректные параметры кадрирования или масштаба');
     }
     const next = await mutate((draft) => {
-      const edits = { ...(draft.builtinEdits || {}) };
-      if (cleanEdit) edits[id] = cleanEdit;
-      else delete edits[id];
-      draft.builtinEdits = edits;
+      if (isBuiltin) {
+        const edits = { ...(draft.builtinEdits || {}) };
+        if (cleanEdit) edits[id] = cleanEdit;
+        else delete edits[id];
+        draft.builtinEdits = edits;
+      } else {
+        const edits = { ...(draft.customEdits || {}) };
+        if (cleanEdit) edits[id] = cleanEdit;
+        else delete edits[id];
+        draft.customEdits = edits;
+      }
     });
     sendJson(res, 200, next);
     return;
@@ -616,6 +675,11 @@ async function handleApi(req, res, url) {
         const idx = draft.customSamples.findIndex((s) => s.id === id);
         if (idx === -1) throw new HttpError(404, 'Файл не найден');
         draft.customSamples.splice(idx, 1);
+        if (draft.customEdits && Object.prototype.hasOwnProperty.call(draft.customEdits, id)) {
+          const nextEdits = { ...draft.customEdits };
+          delete nextEdits[id];
+          draft.customEdits = nextEdits;
+        }
         removed = true;
       });
       if (!removed) throw new HttpError(404, 'Файл не найден');

@@ -1,5 +1,5 @@
 import {
-  IconPen, IconEraser, IconUpload, IconTrash, IconUndo, IconRedo, IconDownload, IconCheck,
+  IconPen, IconEraser, IconUpload, IconTrash, IconUndo, IconRedo, IconDownload, IconCheck, IconCrop,
 } from './Icons.jsx';
 import { DRAWING, LABELS } from '../config.js';
 
@@ -26,6 +26,7 @@ export default function Toolbar({
   onUpload,
   onDelete,
   onExport,
+  onEditSample,
   onInteraction,
 }) {
   const stop = (fn) => (event) => {
@@ -52,7 +53,17 @@ export default function Toolbar({
             <IconPen size={19} />
             <span>Рисовать</span>
           </button>
-          <div className="dock-group" role="group" aria-label="Файл и экспорт">
+          <div className="dock-group" role="group" aria-label="Кадр, файл и экспорт">
+            <button
+              type="button"
+              className="dock-btn"
+              onClick={stop(onEditSample)}
+              aria-label="Кадрировать и масштабировать бланк"
+              title="Кадрировать и масштабировать бланк"
+            >
+              <IconCrop size={18} />
+              <span className="dock-label">Кадрировать</span>
+            </button>
             <button
               type="button"
               className="dock-btn"

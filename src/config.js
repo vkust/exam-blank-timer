@@ -3,16 +3,16 @@
  * Встроенные образцы лежат в public/samples и копируются в dist/samples при сборке.
  */
 export const BUILTIN_SAMPLES = [
-  { id: 'rus-218', label: 'Русский язык · 218', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-218.jpg' },
-  { id: 'rus-219', label: 'Русский язык · 219', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-219.jpg' },
-  { id: 'rus-222', label: 'Русский язык · 222', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-222.jpg' },
-  { id: 'rus-223', label: 'Русский язык · 223', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-223.jpg' },
-  { id: 'rus-301', label: 'Русский язык · 301', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-301.jpg' },
-  { id: 'rus-303', label: 'Русский язык · 303', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-303.jpg' },
-  { id: 'rus-304', label: 'Русский язык · 304', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-rus-304.jpg' },
-  { id: 'mat-02', label: 'Математика · 02', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-mat-02.jpg' },
-  { id: 'mat-22', label: 'Математика · 22', group: 'ЕГЭ · Бланк регистрации', file: 'samples/ege-mat-22.jpg' },
-  { id: 'soch', label: 'Итоговое сочинение', group: 'Итоговое сочинение', file: 'samples/soch-blank.jpg' },
+  { id: 'rus-218', label: 'Русский язык · 218', group: 'Бланк', file: 'samples/ege-rus-218.jpg' },
+  { id: 'rus-219', label: 'Русский язык · 219', group: 'Бланк', file: 'samples/ege-rus-219.jpg' },
+  { id: 'rus-222', label: 'Русский язык · 222', group: 'Бланк', file: 'samples/ege-rus-222.jpg' },
+  { id: 'rus-223', label: 'Русский язык · 223', group: 'Бланк', file: 'samples/ege-rus-223.jpg' },
+  { id: 'rus-301', label: 'Русский язык · 301', group: 'Бланк', file: 'samples/ege-rus-301.jpg' },
+  { id: 'rus-303', label: 'Русский язык · 303', group: 'Бланк', file: 'samples/ege-rus-303.jpg' },
+  { id: 'rus-304', label: 'Русский язык · 304', group: 'Бланк', file: 'samples/ege-rus-304.jpg' },
+  { id: 'mat-02', label: 'Математика · 02', group: 'Бланк', file: 'samples/ege-mat-02.jpg' },
+  { id: 'mat-22', label: 'Математика · 22', group: 'Бланк', file: 'samples/ege-mat-22.jpg' },
+  { id: 'soch', label: 'Итоговое сочинение', group: 'Бланк', file: 'samples/soch-blank.jpg' },
 ];
 
 export const DEFAULT_PRESETS = [

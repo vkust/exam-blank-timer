@@ -19,24 +19,26 @@ function ImageThumbnail({ src, edit, className, alt }) {
   );
 }
 
-function PdfThumbnail({ src, className, alt }) {
-  const [url, setUrl] = useState(null);
+function PdfThumbnail({ src, edit, className, alt }) {
+  const [baseUrl, setBaseUrl] = useState(null);
   const [failed, setFailed] = useState(false);
+  const displayUrl = useEditedImageSrc(baseUrl, edit);
 
   useEffect(() => {
     let cancelled = false;
-    setUrl(null);
+    setBaseUrl(null);
     setFailed(false);
+    if (!src) return undefined;
     getPdfThumbnail(src)
-      .then((dataUrl) => { if (!cancelled) setUrl(dataUrl); })
+      .then((dataUrl) => { if (!cancelled) setBaseUrl(dataUrl); })
       .catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
   }, [src]);
 
-  if (url) {
+  if (displayUrl) {
     return (
       <img
-        src={url}
+        src={displayUrl}
         alt={alt}
         className={className || undefined}
         draggable={false}
@@ -58,7 +60,7 @@ function PdfThumbnail({ src, className, alt }) {
 export default function SampleThumbnail({ sample, className = '', alt = '' }) {
   const src = sample?.src || sample?.url;
   if (isPdfSample(sample)) {
-    return <PdfThumbnail src={src} className={className} alt={alt} />;
+    return <PdfThumbnail src={src} edit={sample.edit} className={className} alt={alt} />;
   }
   return <ImageThumbnail src={src} edit={sample.edit} className={className} alt={alt} />;
 }

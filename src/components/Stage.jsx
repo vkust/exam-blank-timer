@@ -34,6 +34,7 @@ export default function Stage({
   notify,
   onRemoveSelected,
   onUploadClick,
+  onEditSample,
 }) {
   const stageRef = useRef(null);
   const imgRef = useRef(null);
@@ -164,7 +165,7 @@ export default function Stage({
     setEffectiveSrc(null);
     (async () => {
       try {
-        const rendered = await renderPdfPageToBlobUrl(pdfDoc, page);
+        const rendered = await renderPdfPageToBlobUrl(pdfDoc, page, editKey ? cleanEdit : null);
         if (cancelled) {
           URL.revokeObjectURL(rendered.url);
           return;
@@ -184,7 +185,8 @@ export default function Stage({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [pdfDoc, page]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfDoc, page, editKey]);
 
   // --- Черновики штрихов: для PDF отдельно для каждой страницы ---
   useEffect(() => {
@@ -459,6 +461,7 @@ export default function Stage({
           onClear={clearAll}
           onUpload={onUploadClick}
           onExport={handleExport}
+          onEditSample={onEditSample}
           onDelete={() => {
             if (strokes.length > 0) {
               askConfirm({

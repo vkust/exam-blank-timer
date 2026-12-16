@@ -2,8 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import Modal from './Modal.jsx';
 import { IconClose, IconAlert, IconCrop, IconReset } from './Icons.jsx';
 import {
-  editOutputSize, isMeaningfulEdit, normalizeBuiltinEdit,
+  editOutputSize, isMeaningfulEdit, isPdfSample, normalizeBuiltinEdit,
 } from '../utils/samples.js';
+import { renderPdfFirstPagePreview } from '../utils/pdf.js';
 
 const FULL_CROP = { x: 0, y: 0, width: 1, height: 1 };
 const MIN_CROP = 0.04;
@@ -43,44 +44,77 @@ function computeCrop(start, mode, dx, dy) {
 }
 
 /**
- * Редактор встроенного бланка: интерактивное кадрирование (перетаскивание рамки
- * и углов) + масштаб итогового изображения (разрешение).
+ * Редактор бланка (встроенного или загруженного, изображения или PDF):
+ * интерактивное кадрирование (рамка и углы) + масштаб итогового изображения.
+ * Для PDF предпросмотром служит первая страница, правка применяется ко всем страницам.
  */
-export default function BuiltinEditorModal({ open, sample, onClose, onSave }) {
+export default function SampleEditorModal({ open, sample, onClose, onSave }) {
   const titleId = useId();
   const stageRef = useRef(null);
   const [crop, setCrop] = useState(FULL_CROP);
   const [scale, setScale] = useState(1);
+  const [previewSrc, setPreviewSrc] = useState(null);
   const [natural, setNatural] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const sampleSrc = sample?.src || sample?.url || '';
+  const isPdf = isPdfSample(sample);
 
   useEffect(() => {
     if (!open || !sample) return undefined;
     const clean = normalizeBuiltinEdit(sample.edit);
     setCrop(clean ? { ...clean.crop } : { ...FULL_CROP });
     setScale(clean ? clean.scale : 1);
+    setPreviewSrc(null);
     setNatural(null);
     setLoadError('');
     setError('');
     setSaving(false);
+
     let cancelled = false;
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled) return;
-      if (!img.naturalWidth || !img.naturalHeight) {
-        setLoadError('Не удалось определить размеры изображения');
-        return;
+    let objectUrl = null;
+
+    (async () => {
+      try {
+        if (isPdf) {
+          if (!sampleSrc) throw new Error('Не удалось загрузить PDF');
+          const rendered = await renderPdfFirstPagePreview(sampleSrc);
+          if (cancelled) {
+            URL.revokeObjectURL(rendered.url);
+            return;
+          }
+          objectUrl = rendered.url;
+          setPreviewSrc(objectUrl);
+          setNatural({ w: rendered.width, h: rendered.height });
+        } else {
+          if (!sampleSrc) throw new Error('Не удалось загрузить изображение бланка');
+          const img = new Image();
+          img.onload = () => {
+            if (cancelled) return;
+            if (!img.naturalWidth || !img.naturalHeight) {
+              setLoadError('Не удалось определить размеры изображения');
+              return;
+            }
+            setPreviewSrc(sampleSrc);
+            setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+          };
+          img.onerror = () => {
+            if (!cancelled) setLoadError('Не удалось загрузить изображение бланка');
+          };
+          img.src = sampleSrc;
+        }
+      } catch (err) {
+        if (!cancelled) setLoadError(err?.message || 'Не удалось загрузить бланк для редактирования');
       }
-      setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+    })();
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-    img.onerror = () => {
-      if (!cancelled) setLoadError('Не удалось загрузить изображение бланка');
-    };
-    img.src = sample.src;
-    return () => { cancelled = true; };
-  }, [open, sample]);
+  }, [open, sample, sampleSrc, isPdf]);
 
   const output = useMemo(
     () => (natural ? editOutputSize(natural.w, natural.h, { crop, scale }) : null),
@@ -147,7 +181,7 @@ export default function BuiltinEditorModal({ open, sample, onClose, onSave }) {
     setSaving(true);
     setError('');
     try {
-      await onSave(sample.id, payload);
+      await onSave(payload);
       onClose();
     } catch (err) {
       setError(err?.message || 'Не удалось сохранить правку бланка');
@@ -164,7 +198,7 @@ export default function BuiltinEditorModal({ open, sample, onClose, onSave }) {
           <h2 id={titleId} className="modal-title">
             <IconCrop size={18} /> Кадрирование и масштаб
           </h2>
-          <p className="modal-subtitle">Встроенный бланк «{sample.label}» — правка общая для всех устройств</p>
+          <p className="modal-subtitle">Бланк «{sample.label}» — правка общая для всех устройств</p>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть" disabled={saving}>
           <IconClose size={22} />
@@ -175,18 +209,20 @@ export default function BuiltinEditorModal({ open, sample, onClose, onSave }) {
         <div className="editor-preview">
           {loadError ? (
             <p className="form-note is-error" role="alert"><IconAlert size={16} /> {loadError}</p>
+          ) : !previewSrc ? (
+            <div className="editor-loading" role="status">
+              <span className="spinner" aria-hidden="true" />
+              <p>{isPdf ? 'Загрузка первой страницы PDF…' : 'Загрузка бланка…'}</p>
+            </div>
           ) : (
-            <div
-              className={`crop-stage${natural ? '' : ' is-loading'}`}
-              ref={stageRef}
-            >
+            <div className="crop-stage" ref={stageRef}>
               <img
-                src={sample.src}
+                src={previewSrc}
                 alt={sample.label}
                 draggable={false}
                 onLoad={(event) => {
                   const img = event.currentTarget;
-                  if (img.naturalWidth && img.naturalHeight) {
+                  if (!natural && img.naturalWidth && img.naturalHeight) {
                     setNatural({ w: img.naturalWidth, h: img.naturalHeight });
                   }
                 }}
@@ -214,7 +250,9 @@ export default function BuiltinEditorModal({ open, sample, onClose, onSave }) {
           )}
           <p className="editor-hint">
             Перетаскивайте рамку за центр, а углы — для изменения размера области.
-            Кадрирование определяет, какая часть бланка показывается на экране.
+            {isPdf
+              ? ' Для PDF кадр и масштаб применяются ко всем страницам (координаты считаются от размера страницы); показана первая страница.'
+              : ' Кадрирование определяет, какая часть бланка показывается на экране.'}
           </p>
         </div>
 
@@ -222,7 +260,7 @@ export default function BuiltinEditorModal({ open, sample, onClose, onSave }) {
           <div className="editor-block">
             <div className="editor-block-head">
               <span className="field-label">Кадр (в % от оригинала)</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={resetCrop} disabled={saving}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={resetCrop} disabled={saving || !natural}>
                 <IconReset size={14} />
                 Весь бланк
               </button>

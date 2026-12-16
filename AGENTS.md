@@ -45,13 +45,13 @@ src/
   config.js                   # BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, DRAWING, LIMITS, LABELS
   components/
     BigTimePanel.jsx          # полноэкранный экран времени (статус → таймер → прогресс → часы → начало/окончание)
-    BuiltinEditorModal.jsx    # редактор встроенного бланка: интерактивный кроп + числовые поля + масштаб
-    SampleThumbnail.jsx       # превью: обычное/отредактированное изображение или первая страница PDF
+    SampleEditorModal.jsx     # редактор бланка (встроенного/загруженного, изображение/PDF): кроп + поля + масштаб
+    SampleThumbnail.jsx       # превью: изображение/отредактированное изображение/первая страница PDF (с учётом правки)
     Sidebar.jsx               # часы, карточка времени, статус/таймер (клик — открыть BigTimePanel), сброс/админка/fullscreen
-    Stage.jsx                 # показ изображения или PDF (постранично), правка встроенных, история штрихов, экспорт PNG
+    Stage.jsx                 # показ изображения или PDF (постранично), правка бланка, история штрихов, экспорт PNG
     DrawingCanvas.jsx         # Pointer Events, сглаженные штрихи, курсор-круг, DPR
-    Toolbar.jsx               # док просмотра и док рисования
-    SamplePicker.jsx          # экран выбора бланков, drag&drop
+    Toolbar.jsx               # док просмотра (Рисовать, Кадрировать, Загрузить, Скачать PNG, Убрать) и док рисования
+    SamplePicker.jsx          # экран выбора бланков (разделы «Бланк» и «Мои файлы»), drag&drop
     TimeSettingsModal.jsx     # локальное время экзамена (без даты), пресеты, «Начать сейчас»
     WheelPicker.jsx           # колесо выбора с клавиатурой и защитой от гонок
     AdminPanel.jsx            # вкладки: Образцы / Пресеты экзамена / Экран времени / Обновления
@@ -81,7 +81,7 @@ tests/time.test.mjs
 ## Модель данных (важно!)
 
 **Глобально на сервере** (`DATA_DIR`, по умолчанию `server-data/`):
-- `state.json`: `{ version, updatedAt, presets, timeBoard, hiddenBuiltins, builtinEdits, customSamples }` — бланки, пресеты и настройки экрана времени. `timeBoard`: `{ autoOpen, delayMinutes, theme, showCurrentTime, showSchedule, showProgress }` (по умолчанию `autoOpen: true`, `delayMinutes: 2`, `theme: 'dark'`, все `show*: true`). `builtinEdits`: `{ [builtinId]: { crop: { x, y, width, height }, scale } }` — нормализованный кадр [0..1] и масштаб 0.25–4 (по умолчанию записи нет). **Расписания экзамена здесь нет и быть не должно.**
+- `state.json`: `{ version, updatedAt, presets, timeBoard, hiddenBuiltins, builtinLabels, builtinEdits, customEdits, customSamples }` — бланки, пресеты и настройки экрана времени. `timeBoard`: `{ autoOpen, delayMinutes, theme, showCurrentTime, showSchedule, showProgress }` (по умолчанию `autoOpen: true`, `delayMinutes: 2`, `theme: 'dark'`, все `show*: true`). `builtinLabels`: `{ [builtinId]: 'Новое название' }` (переопределения названий встроенных бланков; совпадение с оригиналом удаляет запись). `builtinEdits` / `customEdits`: `{ [id]: { crop: { x, y, width, height }, scale } }` — нормализованный кадр [0..1] и масштаб 0.25–4 для встроенных и загруженных бланков соответственно (по умолчанию записи нет). **Расписания экзамена здесь нет и быть не должно.**
 - `uploads/<id>` — загруженные изображения или PDF; метаданные (`id`, `label`, `width`, `height`, `size`, `mime`, `createdAt`) в `state.json`; публичный URL — `api/uploads/<id>`; `mime` = `application/pdf` для PDF.
 - `installed-release.json` — сведения об установленном релизе (`tag`, `version`, `name`, `installedAt`, `repo`).
 - `update-status.json` — результат последнего обновления (`lastUpdate`), переживает перезапуск сервера.
@@ -106,10 +106,11 @@ tests/time.test.mjs
   - `PUT /api/admin/presets` `{ presets }`
   - `PUT /api/admin/time-board` `{ timeBoard }` — строгая валидация: `autoOpen/show*` boolean, `delayMinutes` целое 0..180, `theme` `'dark'|'light'`
   - `PUT /api/admin/hidden` `{ hiddenBuiltins }`
-  - `PUT /api/admin/builtin-edits/:id` `{ edit }` — `edit` = `{ crop:{x,y,width,height}, scale }` или `null` для сброса; сервер строго проверяет границы кадра (x,y≥0, width,height>0, x+width≤1, y+height≤1) и scale 0.25..4; неизвестный id → 404
+  - `PUT /api/admin/sample-edits/:id` `{ edit }` — единый эндпоинт для встроенных (`builtinEdits`) и загруженных (`customEdits`) бланков: `edit` = `{ crop:{x,y,width,height}, scale }` или `null` для сброса; сервер строго проверяет границы кадра (x,y≥0, width,height>0, x+width≤1, y+height≤1) и scale 0.25..4; неизвестный id → 404. Старый путь `PUT /api/admin/builtin-edits/:id` поддерживается как алиас.
+  - `PATCH /api/admin/builtin-samples/:id` `{ label }` — переименовать встроенный бланк (`builtinLabels`)
   - `POST /api/admin/samples` (сырые байты файла; заголовки `X-File-Label`, `X-Image-Width`, `X-Image-Height`; проверка сигнатуры JPEG/PNG/WebP/GIF/**PDF** (`%PDF-`), лимит 45 МБ)
-  - `PATCH /api/admin/samples/:id` `{ label }`
-  - `DELETE /api/admin/samples/:id`
+  - `PATCH /api/admin/samples/:id` `{ label }` — переименовать загруженный файл
+  - `DELETE /api/admin/samples/:id` — удалить загруженный файл (вместе с `customEdits[id]`)
   - `GET /api/admin/update/check` — запрос `GET https://api.github.com/repos/<repo>/releases/latest`, сравнение с текущей версией/установленным тегом; возвращает `{ repo, checkedAt, current, latest, updateAvailable, ahead, dirty }`.
   - `POST /api/admin/update/apply` — запускает установку релиза в фоне: `202 { started, from, to, toVersion, startedAt }`, либо `200 { started:false, alreadyLatest:true, check }`.
   - `GET /api/admin/update/status` — `{ running, phase, log, error, lastUpdate, current }`.
@@ -132,16 +133,25 @@ tests/time.test.mjs
 - Определение PDF: `isPdfSample(sample)` в `src/utils/samples.js` (`sample.mime === 'application/pdf'` или расширение `.pdf`). `normalizeClientState` в `App.jsx` сохраняет `mime` у `customSamples`; `publicState` сервера обязан отдавать `mime`.
 - Загрузка: `processUploadFile` (`src/utils/image.js`) проверяет сигнатуру `%PDF-`, лимит `LIMITS.MAX_UPLOAD_BYTES` (40 МБ) и возвращает файл без сжатия. Серверный `detectFileMime` принимает JPEG/PNG/WebP/GIF/PDF; лимит тела — 45 МБ.
 - Рендер: `src/utils/pdf.js` (pdfjs-dist 4.10.38). `scripts/build.mjs` копирует `node_modules/pdfjs-dist/build/pdf.worker.min.mjs` → `dist/pdf.worker.min.mjs`; `GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', document.baseURI)`. Воркер попадает в precache service worker.
-- `Stage.jsx`: для PDF загружает документ (`loadPdfDocument`), рендерит текущую страницу в JPEG-blob URL (`renderPdfPageToBlobUrl`, ширина до 1600px / высота до 2400px) и показывает через существующий `<img class="stage-image">`; черновики штрихов хранятся под ключом `` `${sample.key}#p${page}` ``. При `numPages > 1` показывается `.pdf-pager` (справа сверху, `z-index: 46`): кнопки «Предыдущая/Следующая страница» и «Страница X из Y». Экспорт PNG добавляет номер страницы в имя файла.
-- Превью PDF в списках: `SampleThumbnail.jsx` → `getPdfThumbnail(src)` (кэш data-URL первых страниц, fallback-бейдж «PDF»). Поддерживает как `sample.src`, так и `sample.url` (у `customSamples` из админки).
+- `Stage.jsx`: для PDF загружает документ (`loadPdfDocument`), рендерит текущую страницу в JPEG-blob URL (`renderPdfPageToBlobUrl`, ширина до 1600px / высота до 2400px; при наличии правки кадр/масштаб применяется к отрисованной странице) и показывает через существующий `<img class="stage-image">`; черновики штрихов хранятся под ключом `` `${sample.key}#p${page}` ``. При `numPages > 1` показывается `.pdf-pager` (справа сверху, `z-index: 46`): кнопки «Предыдущая/Следующая страница» и «Страница X из Y». Экспорт PNG добавляет номер страницы в имя файла. Эффект отрисовки страницы зависит от `editKey`, поэтому сохранение правки сразу перерисовывает PDF.
+- Превью PDF в списках: `SampleThumbnail.jsx` → `getPdfThumbnail(src)` (кэш data-URL первых страниц), затем при наличии правки `useEditedImageSrc(baseUrl, edit)` применяет кадр/масштаб; fallback-бейдж «PDF». Поддерживает как `sample.src`, так и `sample.url` (у `customSamples` из админки).
 - При удалении/переключении PDF blob-URL и PDF-документ освобождаются (`URL.revokeObjectURL`, `doc.destroy()`).
 
-## Редактирование встроенных бланков (кадр и масштаб)
+## Экран выбора и админка образцов
 
-- Правка неразрушающая, хранится глобально в `state.builtinEdits[id]`: `{ crop: { x, y, width, height } (доли 0..1), scale (0.25..4) }`. Полный кадр + scale=1 считается отсутствием правки (`isMeaningfulEdit` → сохраняется `null`).
-- Применение: `createEditedImageUrl(src, edit)` (`src/utils/samples.js`) рисует вырезанную область на canvas с учётом `scale` (ограничение 24 Мп) и возвращает JPEG blob URL. `Stage.jsx` использует его для загрузки изображения, `SampleThumbnail.jsx` + `hooks/useEditedImageSrc.js` — для превью в списках. Экспорт PNG и черновики штрихов работают уже с отредактированным изображением.
-- UI: в `AdminPanel.jsx` у строки встроенного бланка кнопка с `IconCrop` открывает `BuiltinEditorModal.jsx`: интерактивная рамка кропа (перетаскивание центра и 4 углов внутри рамки, `overflow:hidden` у `.crop-stage`, `touch-action:none`), числовые поля X/Y/Ширина/Высота в %, масштаб 50–200% (range), расчёт итогового размера, кнопки «Весь бланк», «Сбросить всё», «Отмена», «Сохранить». Сохранение — `PUT /api/admin/builtin-edits/:id`; после ответа сервер рассылает SSE `state`, и правка сразу применяется на всех устройствах.
-- В строке админки при наличии правки выводится пометка «изменены кадр/масштаб».
+- В `src/config.js` все встроенные `BUILTIN_SAMPLES` имеют `group: 'Бланк'` — `SamplePicker.jsx` группирует по `group`, поэтому встроенные образцы выводятся одним разделом «Бланк»; загруженные файлы — отдельным разделом «Мои файлы».
+- В `AdminPanel.jsx` вкладка «Образцы» показывает «Мои файлы» и «Встроенные бланки»; у обоих типов строк одинаковые действия: поле названия (`admin-name-input`), кнопка с `IconCrop` (редактирование кадра/масштаба), кнопка с `IconTrash` (удаление). У встроенных: `onRenameBuiltin` → `PATCH /api/admin/builtin-samples/:id`, удаление → подтверждение → `onToggleBuiltin(id, false)` (добавляет в `hiddenBuiltins`). Удалённые встроенные отображаются в отдельном разделе «Скрытые бланки» с кнопкой «Вернуть» (`onToggleBuiltin(id, true)`). У загруженных: `onRenameCustom` → `PATCH /api/admin/samples/:id`, удаление → `DELETE /api/admin/samples/:id`.
+- Кнопка удаления встроенного не удаляет файл из `public/samples` — она лишь скрывает бланк глобально (безопасно для обновлений из релизов).
+- Загрузка файла через админку (`onUploadFiles` в `App.jsx`) вызывается с `{ select: true, fromAdmin: true }`: после успешной загрузки `uploadFilesWithToken` выбирает последний загруженный образец и автоматически закрывает админку (`setAdminOpen(false)`), так что новый файл сразу открывается на основном экране.
+- В доке просмотра (`Toolbar.jsx`) есть кнопка «Кадрировать» (`onEditSample`), открывающая редактор для текущего выбранного бланка. `App.jsx` (`handleOpenSampleEditor`) при наличии действующего токена открывает `SampleEditorModal` сразу, иначе кладёт `{ type: 'edit-sample', sample }` в `pendingRef` и показывает окно входа; после успешного входа редактор открывается автоматически.
+
+## Редактирование бланков (кадр и масштаб)
+
+- Правка неразрушающая, хранится глобально: для встроенных — `state.builtinEdits[id]`, для загруженных — `state.customEdits[id]`; формат `{ crop: { x, y, width, height } (доли 0..1), scale (0.25..4) }`. Полный кадр + scale=1 считается отсутствием правки (`isMeaningfulEdit` → сохраняется `null`). Клиент `normalizeClientState` в `App.jsx` прикрепляет правку к объекту образца (`sample.edit`) в `builtinAll` и `customSamples`.
+- Применение: `createEditedImageUrl(src, edit)` (`src/utils/samples.js`) рисует вырезанную область на canvas с учётом `scale` (ограничение 24 Мп) и возвращает JPEG blob URL. `Stage.jsx` использует его для загрузки изображения; для PDF — `renderPdfPageToBlobUrl(doc, page, edit)`; `SampleThumbnail.jsx` + `hooks/useEditedImageSrc.js` — для превью в списках (включая PDF: базовая миниатюра + `useEditedImageSrc`). Экспорт PNG и черновики штрихов работают уже с отредактированным изображением.
+- UI: `SampleEditorModal.jsx` (рендерится в `App.jsx` по состоянию `editingSample`, открывается из админки или с основной страницы): интерактивная рамка кропа (перетаскивание центра и 4 углов внутри рамки, `overflow:hidden` у `.crop-stage`, `touch-action:none`), числовые поля X/Y/Ширина/Высота в %, масштаб 50–200% (range), расчёт итогового размера, кнопки «Весь бланк», «Сбросить всё», «Отмена», «Сохранить». Для PDF предпросмотром служит первая страница (`renderPdfFirstPagePreview`), правка применяется ко всем страницам; подпись в модалке — «Бланк «…» — правка общая для всех устройств».
+- Сохранение — `PUT /api/admin/sample-edits/:id` (`onSave(payload)` в модалке → `handleSaveSampleEdit` в `App.jsx`); после ответа сервер рассылает SSE `state`, и правка сразу применяется на всех устройствах. В строке админки при наличии правки выводится пометка «изменены кадр/масштаб».
+- Важно: при вводе X/Y раньше ширины/высоты значения ограничиваются текущим размером кадра (clamp `0..1-width`), поэтому поля задают кадр последовательно; перетаскивание углов уменьшает кадр, после чего рамку можно двигать.
 
 ## Система обновлений (по релизам GitHub)
 
@@ -182,7 +192,7 @@ tests/time.test.mjs
 9. **Файлы, которые нельзя удалять автоматически:** `server-data/` (настройки и загруженные бланки пользователей), `.env`.
 10. **Документация:** изменения API, хранилищ, команд, релизов или процесса обновления отражайте в `README.md` и `AGENTS.md`. Других файлов инструкций для агентов не создавать.
 11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`.
-12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits` обязательна.
+12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits`/`customEdits` обязательна; встроенные и загруженные бланки в админке должны оставаться с одинаковым набором действий (название, кадр/масштаб, удаление); не переименовывать `SampleEditorModal.jsx` обратно в `BuiltinEditorModal.jsx`.
 
 ## Типовые задачи
 

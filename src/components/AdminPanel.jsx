@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Modal from './Modal.jsx';
-import BuiltinEditorModal from './BuiltinEditorModal.jsx';
 import SampleThumbnail from './SampleThumbnail.jsx';
 import {
   IconClose, IconUpload, IconTrash, IconPlus, IconReset, IconAlert, IconLogout,
@@ -43,6 +42,8 @@ export default function AdminPanel({
   builtinSamples,
   hiddenIds,
   onToggleBuiltin,
+  onRenameBuiltin,
+  onEditSample,
   customSamples,
   uploading,
   onUploadFiles,
@@ -52,7 +53,6 @@ export default function AdminPanel({
   onSavePresets,
   timeBoard,
   onSaveTimeBoard,
-  onSaveBuiltinEdit,
   askConfirm,
   serverError,
   onCheckUpdates,
@@ -73,7 +73,6 @@ export default function AdminPanel({
   const [timeBoardDirty, setTimeBoardDirty] = useState(false);
   const [savingTimeBoard, setSavingTimeBoard] = useState(false);
   const [timeBoardError, setTimeBoardError] = useState('');
-  const [editingBuiltin, setEditingBuiltin] = useState(null);
 
   // Состояние вкладки «Обновления»
   const pollTimerRef = useRef(null);
@@ -219,7 +218,6 @@ export default function AdminPanel({
     setTimeBoardDirty(false);
     setTimeBoardError('');
     setSavingTimeBoard(false);
-    setEditingBuiltin(null);
     setUpdateInfo(null);
     setUpdateChecking(false);
     setUpdateError('');
@@ -378,9 +376,11 @@ export default function AdminPanel({
     });
   };
 
+  const visibleBuiltinList = builtinSamples.filter((s) => !hiddenSet.has(s.id));
+  const hiddenBuiltinList = builtinSamples.filter((s) => hiddenSet.has(s.id));
+
   return (
-    <>
-      <Modal open={open} onClose={handleClose} labelledBy={titleId} className="admin-modal">
+    <Modal open={open} onClose={handleClose} labelledBy={titleId} className="admin-modal">
       <div className="modal-header admin-header">
         <div>
           <h2 id={titleId} className="modal-title">Админ-панель</h2>
@@ -530,8 +530,18 @@ export default function AdminPanel({
                       <span className="admin-row-meta">
                         {sample.mime === 'application/pdf' ? 'PDF · ' : (sample.width && sample.height ? `${sample.width}×${sample.height} · ` : '')}
                         {formatBytes(sample.size)}
+                        {sample.edit ? ' · изменены кадр/масштаб' : ''}
                       </span>
                     </div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => onEditSample({ ...sample, type: 'custom', src: sample.url })}
+                      aria-label={`Редактировать файл «${sample.label}»: кадрирование и масштаб`}
+                      title="Кадрировать и масштабировать"
+                    >
+                      <IconCrop size={18} />
+                    </button>
                     <button
                       type="button"
                       className="icon-btn is-danger"
@@ -551,30 +561,51 @@ export default function AdminPanel({
             <div className="admin-section-head">
               <h3>Встроенные бланки</h3>
               <span className="admin-count">
-                {builtinSamples.length - builtinSamples.filter((s) => hiddenSet.has(s.id)).length} из {builtinSamples.length}
+                {visibleBuiltinList.length} из {builtinSamples.length}
               </span>
             </div>
             <p className="admin-hint">
-              Снимите переключатель, чтобы скрыть бланк с экрана выбора у всех пользователей.
-              Кнопка с рамкой открывает кадрирование и масштабирование встроенного бланка.
+              Название можно изменить, кнопка с рамкой открывает кадрирование и масштабирование,
+              корзина убирает бланк с экрана выбора (вернуть можно в разделе «Скрытые бланки»).
             </p>
-            <ul className="admin-list">
-              {builtinSamples.map((sample) => {
-                const visible = !hiddenSet.has(sample.id);
-                return (
+            {visibleBuiltinList.length === 0 ? (
+              <p className="admin-empty">Все встроенные бланки удалены. Их можно вернуть в разделе «Скрытые бланки».</p>
+            ) : (
+              <ul className="admin-list">
+                {visibleBuiltinList.map((sample) => (
                   <li className="admin-row" key={sample.id}>
                     <SampleThumbnail sample={sample} className="admin-thumb" alt="" />
                     <div className="admin-row-info">
-                      <span className="admin-row-name">{sample.label}</span>
+                      <input
+                        key={`${sample.id}:${sample.label}`}
+                        className="input admin-name-input"
+                        defaultValue={sample.label}
+                        aria-label={`Название бланка «${sample.label}»`}
+                        onBlur={(event) => {
+                          const value = event.target.value.trim();
+                          if (!value) {
+                            event.target.value = sample.label;
+                            return;
+                          }
+                          if (value !== sample.label) onRenameBuiltin(sample.id, value);
+                          event.target.value = value;
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          }
+                        }}
+                      />
                       <span className="admin-row-meta">
-                        {sample.group}
+                        Встроенный бланк
                         {sample.edit ? ' · изменены кадр/масштаб' : ''}
                       </span>
                     </div>
                     <button
                       type="button"
                       className="icon-btn"
-                      onClick={() => setEditingBuiltin(sample)}
+                      onClick={() => onEditSample(sample)}
                       aria-label={`Редактировать бланк «${sample.label}»: кадрирование и масштаб`}
                       title="Кадрировать и масштабировать"
                     >
@@ -582,20 +613,55 @@ export default function AdminPanel({
                     </button>
                     <button
                       type="button"
-                      role="switch"
-                      aria-checked={visible}
-                      aria-label={`Показывать бланк «${sample.label}»`}
-                      className={`switch${visible ? ' is-on' : ''}`}
-                      onClick={() => onToggleBuiltin(sample.id, !visible)}
-                      title={visible ? 'Скрыть из выбора' : 'Показывать в выборе'}
+                      className="icon-btn is-danger"
+                      onClick={() => askConfirm({
+                        title: 'Удалить встроенный бланк?',
+                        message: `Бланк «${sample.label}» будет скрыт с экрана выбора у всех пользователей. Вернуть его можно в разделе «Скрытые бланки».`,
+                        confirmLabel: 'Удалить',
+                        danger: true,
+                        onConfirm: () => onToggleBuiltin(sample.id, false),
+                      })}
+                      aria-label={`Удалить бланк «${sample.label}»`}
+                      title="Удалить из выбора"
                     >
-                      <span className="switch-thumb" />
+                      <IconTrash size={18} />
                     </button>
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </ul>
+            )}
           </section>
+
+          {hiddenBuiltinList.length > 0 && (
+            <section className="admin-section" aria-label="Скрытые бланки">
+              <div className="admin-section-head">
+                <h3>Скрытые бланки</h3>
+                <span className="admin-count">{hiddenBuiltinList.length}</span>
+              </div>
+              <p className="admin-hint">
+                Удалённые встроенные бланки скрыты с экрана выбора. Нажмите «Вернуть», чтобы показать бланк снова.
+              </p>
+              <ul className="admin-list">
+                {hiddenBuiltinList.map((sample) => (
+                  <li className="admin-row" key={sample.id}>
+                    <SampleThumbnail sample={sample} className="admin-thumb" alt="" />
+                    <div className="admin-row-info">
+                      <span className="admin-row-name">{sample.label}</span>
+                      <span className="admin-row-meta">Скрыт</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => onToggleBuiltin(sample.id, true)}
+                      aria-label={`Вернуть бланк «${sample.label}»`}
+                    >
+                      Вернуть
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       )}
 
@@ -1064,13 +1130,6 @@ export default function AdminPanel({
           )}
         </div>
       )}
-      </Modal>
-      <BuiltinEditorModal
-        open={Boolean(editingBuiltin)}
-        sample={editingBuiltin}
-        onClose={() => setEditingBuiltin(null)}
-        onSave={onSaveBuiltinEdit}
-      />
-    </>
+    </Modal>
   );
 }

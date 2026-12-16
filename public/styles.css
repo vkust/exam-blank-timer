@@ -2409,6 +2409,25 @@ button:disabled {
   gap: 10px;
 }
 
+.editor-loading {
+  width: 100%;
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 16px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.editor-loading p {
+  margin: 0;
+}
+
 .crop-stage {
   position: relative;
   display: inline-block;

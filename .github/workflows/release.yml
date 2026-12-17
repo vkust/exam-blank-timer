@@ -20,11 +20,15 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Build deployment archives
+        run: npm run package
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
+            release/exam-blank-timer-*.tar.gz \
+            release/exam-blank-timer-*.zip \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes \
             --latest

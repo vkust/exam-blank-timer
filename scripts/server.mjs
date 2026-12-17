@@ -339,6 +339,80 @@ const CLIENT_CLOCK_MAX_SKEW_MS = 24 * 60 * 60 * 1000;
 const MAX_MONITOR_CLIENTS = 500; // защита памяти от массы случайных clientId
 const monitorClients = new Map();
 
+// Заметки/названия компьютеров, которые администратор пишет в карточках мониторинга.
+// Хранятся в server-data/monitor-notes.json, чтобы переживать перезапуск сервера и обновления.
+const MONITOR_NOTES_FILE = path.join(dataDir, 'monitor-notes.json');
+const MAX_MONITOR_NOTE_LENGTH = 200;
+const MAX_MONITOR_NOTES = 1000;
+const monitorNotes = new Map();
+let monitorNotesQueue = Promise.resolve();
+let monitorNotesTmpSeq = 0;
+
+function sanitizeMonitorNote(input) {
+  if (typeof input !== 'string') return null;
+  const clean = input.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return Array.from(clean).slice(0, MAX_MONITOR_NOTE_LENGTH).join('').trim();
+}
+
+(function loadMonitorNotes() {
+  try {
+    if (!fs.existsSync(MONITOR_NOTES_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(MONITOR_NOTES_FILE, 'utf8'));
+    const notes = raw && typeof raw === 'object' && raw.notes && typeof raw.notes === 'object' && !Array.isArray(raw.notes)
+      ? raw.notes
+      : null;
+    if (!notes) return;
+    for (const [id, entry] of Object.entries(notes)) {
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(id)) continue;
+      const text = sanitizeMonitorNote(entry && typeof entry === 'object' ? entry.text : '');
+      if (!text) continue;
+      const updatedAt = entry && Number.isFinite(Number(entry.updatedAt))
+        ? Number(entry.updatedAt)
+        : Date.now();
+      monitorNotes.set(id, { text, updatedAt });
+    }
+  } catch (err) {
+    console.error('Не удалось прочитать заметки мониторинга:', err.message);
+  }
+}());
+
+async function writeMonitorNotes(notes) {
+  const payload = {
+    version: 1,
+    updatedAt: Date.now(),
+    notes: Object.fromEntries(notes),
+  };
+  const tmp = `${MONITOR_NOTES_FILE}.tmp-${process.pid}-${++monitorNotesTmpSeq}`;
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    await fsp.rename(tmp, MONITOR_NOTES_FILE);
+  } catch (err) {
+    fsp.unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+function setMonitorNote(clientId, text) {
+  const run = monitorNotesQueue.then(async () => {
+    const next = new Map(monitorNotes);
+    if (text) next.set(clientId, { text, updatedAt: Date.now() });
+    else next.delete(clientId);
+    if (next.size > MAX_MONITOR_NOTES) {
+      const oldest = [...next.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      for (let i = 0; i < next.size - MAX_MONITOR_NOTES; i += 1) {
+        next.delete(oldest[i][0]);
+      }
+    }
+    await writeMonitorNotes(next);
+    monitorNotes.clear();
+    for (const [id, entry] of next) monitorNotes.set(id, entry);
+    return monitorNotes.get(clientId) || null;
+  });
+  monitorNotesQueue = run.catch(() => {});
+  return run;
+}
+
 setInterval(() => {
   const cutoff = Date.now() - CLIENT_RETENTION_MS;
   for (const [id, client] of monitorClients) {
@@ -587,11 +661,32 @@ async function handleApi(req, res, url) {
     if (!requireAdmin(req, res)) return;
     const now = Date.now();
     const clients = [...monitorClients.values()]
-      .map((c) => ({ ...c, online: now - c.lastSeen <= CLIENT_ONLINE_TIMEOUT_MS }))
+      .map((c) => ({
+        ...c,
+        note: monitorNotes.get(c.clientId)?.text || '',
+        online: now - c.lastSeen <= CLIENT_ONLINE_TIMEOUT_MS,
+      }))
       .sort((a, b) => (Number(b.online) - Number(a.online))
         || String(a.name || '').localeCompare(String(b.name || ''), 'ru')
         || String(a.selected?.label || 'яяя').localeCompare(String(b.selected?.label || 'яяя'), 'ru'));
     sendJson(res, 200, { now, onlineTimeoutMs: CLIENT_ONLINE_TIMEOUT_MS, clients });
+    return;
+  }
+
+  const clientNoteMatch = /^\/api\/admin\/clients\/([a-zA-Z0-9_-]{8,80})\/note$/.exec(pathname);
+  if (clientNoteMatch && method === 'PUT') {
+    if (!requireAdmin(req, res)) return;
+    const body = await readJson(req);
+    if (typeof body.note !== 'string') throw new HttpError(400, 'Некорректная заметка');
+    const note = sanitizeMonitorNote(body.note);
+    if (note === null) throw new HttpError(400, 'Некорректная заметка');
+    const entry = await setMonitorNote(clientNoteMatch[1], note);
+    sendJson(res, 200, {
+      ok: true,
+      clientId: clientNoteMatch[1],
+      note: entry?.text || '',
+      updatedAt: entry?.updatedAt || null,
+    });
     return;
   }
 

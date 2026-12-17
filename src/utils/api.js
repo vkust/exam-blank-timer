@@ -119,4 +119,9 @@ export const api = {
   getMonitorClients(token) {
     return request('admin/clients', { token });
   },
+  saveMonitorNote(clientId, note, token) {
+    return request(`admin/clients/${encodeURIComponent(clientId)}/note`, {
+      method: 'PUT', body: { note }, token,
+    });
+  },
 };

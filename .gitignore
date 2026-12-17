@@ -2,6 +2,7 @@ node_modules/
 dist/
 server-data/
 archive/
+release/
 .env
 .DS_Store
 Thumbs.db

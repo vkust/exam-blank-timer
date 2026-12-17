@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../utils/api.js';
 import { loadAdminToken, saveAdminToken, clearAdminToken } from '../utils/storage.js';
 import { formatDuration, formatTimeFromMinutes, getExamStatus } from '../utils/time.js';
@@ -25,6 +25,147 @@ function formatUpdated(ts) {
   if (!ts) return '';
   const d = new Date(ts);
   return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+const NOTE_MAX_LENGTH = 200;
+
+/** Свободное поле заметки/названия в карточке компьютера. Сохраняется на сервере по Enter или при потере фокуса. */
+function MonitorNoteField({ clientId, computerName, note, token, onAuthError }) {
+  const inputId = `monitor-note-${clientId}`;
+  const [value, setValue] = useState(note || '');
+  const [status, setStatus] = useState('idle'); // idle | saving | saved | error
+  const [error, setError] = useState('');
+  const valueRef = useRef(note || '');
+  const savedRef = useRef(note || '');
+  const statusRef = useRef('idle');
+  const focusedRef = useRef(false);
+  const hintTimerRef = useRef(null);
+  const onAuthErrorRef = useRef(onAuthError);
+  valueRef.current = value;
+  onAuthErrorRef.current = onAuthError;
+
+  // Синхронизация с опросом сервера, если поле не редактируется и нет локальных несохранённых правок.
+  useEffect(() => {
+    const incoming = note || '';
+    if (incoming === savedRef.current) return;
+    if (focusedRef.current || statusRef.current === 'saving') return;
+    if (valueRef.current !== savedRef.current) return;
+    savedRef.current = incoming;
+    valueRef.current = incoming;
+    setValue(incoming);
+  }, [note]);
+
+  useEffect(() => () => window.clearTimeout(hintTimerRef.current), []);
+
+  const persist = async () => {
+    const target = valueRef.current.trim();
+    if (target === savedRef.current) {
+      if (valueRef.current !== savedRef.current) {
+        valueRef.current = savedRef.current;
+        setValue(savedRef.current);
+      }
+      if (statusRef.current !== 'saving') {
+        statusRef.current = 'idle';
+        setStatus('idle');
+        setError('');
+      }
+      return;
+    }
+    statusRef.current = 'saving';
+    setStatus('saving');
+    setError('');
+    try {
+      const res = await api.saveMonitorNote(clientId, target, token);
+      const saved = res?.note || '';
+      savedRef.current = saved;
+      valueRef.current = saved;
+      setValue(saved);
+      statusRef.current = 'saved';
+      setStatus('saved');
+      window.clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = window.setTimeout(() => {
+        if (statusRef.current === 'saved') {
+          statusRef.current = 'idle';
+          setStatus('idle');
+        }
+      }, 1800);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthErrorRef.current?.();
+        return;
+      }
+      statusRef.current = 'error';
+      setStatus('error');
+      setError(err?.message || 'Не удалось сохранить');
+    }
+  };
+
+  const handleChange = (event) => {
+    const next = event.target.value;
+    valueRef.current = next;
+    setValue(next);
+    if (statusRef.current === 'saved') {
+      window.clearTimeout(hintTimerRef.current);
+      statusRef.current = 'idle';
+      setStatus('idle');
+    }
+    if (error) {
+      setError('');
+      if (statusRef.current === 'error') {
+        statusRef.current = 'idle';
+        setStatus('idle');
+      }
+    }
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.currentTarget.blur();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      valueRef.current = savedRef.current;
+      setValue(savedRef.current);
+      statusRef.current = 'idle';
+      setStatus('idle');
+      setError('');
+      event.currentTarget.blur();
+    }
+  };
+
+  let statusText = '';
+  let statusClass = '';
+  if (status === 'saving') statusText = 'Сохранение…';
+  else if (status === 'saved') { statusText = 'Сохранено'; statusClass = ' is-saved'; }
+  else if (status === 'error') { statusText = error || 'Ошибка сохранения'; statusClass = ' is-error'; }
+
+  return (
+    <div className="monitor-note-field">
+      <div className="monitor-note-label">
+        <label htmlFor={inputId}>Заметка или название</label>
+        <span className={`monitor-note-status${statusClass}`} aria-live="polite">
+          {statusText}
+        </span>
+      </div>
+      <input
+        id={inputId}
+        type="text"
+        className="monitor-note-input"
+        value={value}
+        maxLength={NOTE_MAX_LENGTH}
+        placeholder="Например, Кабинет 204 или заметка…"
+        aria-label={`Заметка или название для компьютера ${computerName}`}
+        autoComplete="off"
+        disabled={status === 'saving'}
+        onFocus={() => { focusedRef.current = true; }}
+        onBlur={() => { focusedRef.current = false; persist(); }}
+        onChange={handleChange}
+        onKeyDown={handleKeyDown}
+      />
+    </div>
+  );
 }
 
 export default function MonitorPage() {
@@ -59,6 +200,13 @@ export default function MonitorPage() {
     };
   }, []);
 
+  const handleAuthExpired = useCallback(() => {
+    clearAdminToken();
+    setToken(null);
+    setData(null);
+    setLoginError('Сессия истекла — войдите снова');
+  }, []);
+
   const fetchClients = useCallback(async (tokenObj) => {
     if (!tokenObj) return;
     try {
@@ -68,15 +216,12 @@ export default function MonitorPage() {
       setFetchedAt(Date.now());
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        clearAdminToken();
-        setToken(null);
-        setData(null);
-        setLoginError('Сессия истекла — войдите снова');
+        handleAuthExpired();
         return;
       }
       setFetchError(err?.message || 'Нет связи с сервером');
     }
-  }, []);
+  }, [handleAuthExpired]);
 
   useEffect(() => {
     if (!token) return undefined;
@@ -299,6 +444,14 @@ export default function MonitorPage() {
                     <span className="monitor-no-schedule">Время экзамена на этом компьютере не задано</span>
                   )}
                 </div>
+
+                <MonitorNoteField
+                  clientId={client.clientId}
+                  computerName={client.name || 'Компьютер'}
+                  note={client.note || ''}
+                  token={token.token}
+                  onAuthError={handleAuthExpired}
+                />
               </article>
             );
           })}
@@ -308,7 +461,8 @@ export default function MonitorPage() {
       <p className="monitor-footer-note">
         Компьютеры отправляют данные каждые 5 секунд; компьютер считается офлайн, если данных нет
         дольше 15 секунд. Имя компьютера можно изменить в приложении на самом компьютере — нажмите
-        на название под часами. Таймеры и выбранные бланки хранятся локально на каждом компьютере.
+        на название под часами. Заметка или название в карточке сохраняются на сервере по Enter или
+        при переходе к другому полю. Таймеры и выбранные бланки хранятся локально на каждом компьютере.
       </p>
     </div>
   );

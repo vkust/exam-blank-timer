@@ -1,6 +1,6 @@
 {
   "name": "exam-blank-timer",
-  "version": "4.8.0",
+  "version": "4.9.0",
   "private": true,
   "description": "Бланки ЕГЭ/итогового сочинения с таймером экзамена, рисованием и общими настройками на сервере",
   "type": "module",
@@ -12,6 +12,7 @@
     "build": "node scripts/build.mjs",
     "start": "node --env-file-if-exists=.env scripts/start.mjs",
     "preview": "node --env-file-if-exists=.env scripts/start.mjs",
+    "package": "node scripts/package-release.mjs",
     "dev": "node scripts/build.mjs && node --env-file-if-exists=.env scripts/start.mjs",
     "test": "node --test tests/time.test.mjs"
   },

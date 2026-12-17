@@ -24,6 +24,7 @@ npm run build      # сборка клиента в dist/ + генерация d
 npm start          # супервизор + сервер: http://localhost:4173/
 npm run dev        # build + start
 npm test           # юнит-тесты (time.js)
+npm run package    # после build: готовые архивы release/exam-blank-timer-v<версия>.tar.gz и .zip
 ```
 
 Переменные окружения (см. `.env.example`, `.env` подхватывается через `node --env-file-if-exists=.env`):
@@ -32,7 +33,7 @@ npm test           # юнит-тесты (time.js)
 - `UPDATE_REPO` (например `vkust/exam-blank-timer`) — переопределить репозиторий для релизов (по умолчанию берётся из `repository` в `package.json`);
 - `GITHUB_TOKEN` / `GH_TOKEN` — необязательный токен для приватного репозитория или повышенного лимита GitHub API.
 
-Не коммитить: `node_modules/`, `dist/`, `server-data/`, `.env`, `archive/`.
+Не коммитить: `node_modules/`, `dist/`, `server-data/`, `.env`, `archive/`, `release/`.
 
 ## Архитектура и ключевые файлы
 
@@ -76,11 +77,12 @@ src/
 scripts/
   build.mjs                   # esbuild + копирование public/ → dist/ + генерация sw.js (версия кэша по содержимому)
   start.mjs                   # супервизор для npm start: перезапускает server.mjs после обновления (exit code 75)
-  server.mjs                  # HTTP-сервер, API, auth, SSE, раздача статики и uploads
+  server.mjs                  # HTTP-сервер, API, auth, SSE, раздача статики и uploads, заметки мониторинга
   updater.mjs                 # UpdateManager: проверка релизов GitHub API, установка архива релиза, откат
+  package-release.mjs         # упаковка готовых к развёртыванию архивов release/ (tar.gz + zip)
 tests/time.test.mjs
 .github/workflows/ci.yml      # CI на push/PR: npm ci, npm test, npm run build
-.github/workflows/release.yml # на тег v*: тесты, сборка, создание GitHub Release
+.github/workflows/release.yml # на тег v*: тесты, сборка, npm run package, GitHub Release с tar.gz/zip
 ```
 
 ## Модель данных (важно!)
@@ -90,6 +92,7 @@ tests/time.test.mjs
 - `uploads/<id>` — загруженные изображения или PDF; метаданные (`id`, `label`, `width`, `height`, `size`, `mime`, `createdAt`) в `state.json`; публичный URL — `api/uploads/<id>`; `mime` = `application/pdf` для PDF.
 - `installed-release.json` — сведения об установленном релизе (`tag`, `version`, `name`, `installedAt`, `repo`).
 - `update-status.json` — результат последнего обновления (`lastUpdate`), переживает перезапуск сервера.
+- `monitor-notes.json` — заметки/названия из карточек мониторинга: `{ version: 1, updatedAt, notes: { [clientId]: { text, updatedAt } } }`. Нормализация `sanitizeMonitorNote` (пробелы схлопываются, trim, до 200 символов), лимит 1000 записей (вытесняется самая старая по `updatedAt`); пустая строка удаляет запись. Запись атомарная через очередь `monitorNotesQueue` (tmp + rename), в `state.json` не входит и SSE не вызывает.
 
 **Локально в браузере** (у каждого устройства своё):
 - `exam.v4.schedule` — время экзамена `{ startMinutes, endMinutes }` (время суток, без даты; ночной переход поддерживается);
@@ -103,7 +106,7 @@ tests/time.test.mjs
 - `exam.v4.computerName` — своё имя компьютера (строка до 40 символов после нормализации); если ключа нет или строка пустая, используется `defaultComputerName(clientId)` вида «Компьютер XXXX»;
 - локально загруженные файлы обычного пользователя — IndexedDB `exam-local-db` (store `files`, записи `{ id, label, blob, mime, width, height, createdAt }`), ключи выбранного образца — `local:<id>`.
 
-**Только в оперативной памяти сервера** (не на диске): `monitorClients` в `scripts/server.mjs` — для каждого `clientId` хранятся `name`, `firstSeen`, `lastSeen`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`; офлайн-записи удаляются через 2 часа, лимит 500 записей. В `state.json` / `uploads/` эти данные не пишутся и при перезапуске сервера исчезают.
+**Только в оперативной памяти сервера** (не на диске): `monitorClients` в `scripts/server.mjs` — для каждого `clientId` хранятся `name`, `firstSeen`, `lastSeen`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`; офлайн-записи удаляются через 2 часа, лимит 500 записей. В `state.json` / `uploads/` эти данные не пишутся и при перезапуске сервера исчезают. Заметки администратора из карточек при этом лежат отдельно в `monitor-notes.json` и переживают перезапуск.
 
 Требования продукта: **глобально синхронизируются бланки, пресеты и настройки экрана времени; время экзамена у каждого устройства своё**. Не добавляйте расписание обратно в `state.json` (на сервер на диске). Настройки экрана времени (`timeBoard`) — глобальные (админка → «Экран времени»), а факт автооткрытия — локальный для каждого устройства. Для мониторинга браузер сам отправляет своё расписание и выбранный бланк в `POST /api/client/heartbeat`; сервер принимает их только как временную телеметрию в память.
 
@@ -115,7 +118,8 @@ tests/time.test.mjs
 - `POST /api/client/heartbeat` (публичный, без токена) `{ clientId, name, schedule, selected, now }` → `{ ok: true, now, onlineTimeoutMs }`. `clientId` — строка 8..80 символов `[a-zA-Z0-9_-]`; `name` — строка (пробелы схлопываются, обрезается до 40 символов; пустая/отсутствующая заменяется на `defaultComputerName(clientId)`, не строка → 400); `schedule` — `{ startMinutes, endMinutes }` (целые 0..1439, не равны) или `null`; `selected` — `{ key, label, type }` (`type`: `builtin|custom|local`; label обрезается до 200 символов) или `null`; `now` — локальное время клиента (смещение к серверу ограничивается ±24 ч). Данные пишутся только в `monitorClients` (память).
 - `POST /api/admin/login` `{ password }` → `{ token, expiresAt }` (HMAC-SHA256, TTL 12 ч, rate limit 10 попыток / 5 мин на IP).
 - Защищённые (`Authorization: Bearer <token>`):
-  - `GET /api/admin/clients` — `{ now, onlineTimeoutMs, clients }`: список компьютеров для мониторинга, отсортирован по онлайну, затем по `name`, затем по названию бланка; у каждого `clientId`, `name`, `firstSeen`, `lastSeen`, `online`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`.
+  - `GET /api/admin/clients` — `{ now, onlineTimeoutMs, clients }`: список компьютеров для мониторинга, отсортирован по онлайну, затем по `name`, затем по названию бланка; у каждого `clientId`, `name`, `note` (заметка администратора или `''`), `firstSeen`, `lastSeen`, `online`, `clockOffsetMs`, `schedule`, `selected`, `ip`, `device`.
+  - `PUT /api/admin/clients/:clientId/note` `{ note }` — сохранить/очистить заметку или название компьютера в `monitor-notes.json`: `note` обязан быть строкой (иначе 400), нормализуется (пробелы схлопываются, trim, до 200 символов), пустая строка удаляет запись; ответ `{ ok: true, clientId, note, updatedAt }` (`updatedAt: null` после удаления); не рассылает SSE и не меняет `state.json`.
   - `PUT /api/admin/presets` `{ presets }`
   - `PUT /api/admin/time-board` `{ timeBoard }` — строгая валидация: `autoOpen/show*` boolean, `delayMinutes` целое 0..180, `theme` `'dark'|'light'`
   - `PUT /api/admin/hidden` `{ hiddenBuiltins }`
@@ -133,11 +137,12 @@ tests/time.test.mjs
 ## Мониторинг компьютеров
 
 - Страница `/monitor.html` (`public/monitor.html` + `src/monitor.jsx` → `dist/monitor.js`, компонент `src/components/MonitorPage.jsx`) показывает компьютеры/браузеры, где открыто приложение, и их локальные таймеры. Вход на страницу — по паролю администратора (`POST /api/admin/login`), токен хранится в том же `localStorage` (`exam.v4.adminToken`), что и у основной админки; при 401 токен очищается и снова показывается форма входа. Ссылка «Мониторинг» в шапке `AdminPanel.jsx` (`a.btn.admin-monitor-btn`, `href="./monitor.html"`, `target="_blank"`) открывает страницу в новой вкладке.
-- Данные на странице: карточки компьютеров (крупное акцентное имя компьютера `.monitor-computer-name`, под ним вторичная приглушённая строка `.monitor-device-meta` из названия браузера/ОС `.monitor-browser` и IP `.monitor-ip`, признак «в сети» / «не в сети · N мин назад», имя открытого бланка с меткой «локально» для `selected.type === 'local'`, статус таймера, `HH:MM:SS` обратного отсчёта, расписание ЧЧ:ММ — ЧЧ:ММ, прогресс-бар) и сводка «Компьютеров в сети / Идут экзамены / Ожидают начала». Опрос `GET /api/admin/clients` каждые 2,5 с; обратный отсчёт тикает локально каждую секунду; статусы считаются через `getExamStatus(schedule, now + clockOffsetMs)` из `src/utils/time.js` (то есть по локальному времени компьютера). Пустой список — подсказка открыть приложение на другом компьютере. Тема — светлая, адаптивная (`.monitor-*` в `public/styles.css`).
+- Данные на странице: карточки компьютеров (крупное акцентное имя компьютера `.monitor-computer-name`, под ним вторичная приглушённая строка `.monitor-device-meta` из названия браузера/ОС `.monitor-browser` и IP `.monitor-ip`, признак «в сети» / «не в сети · N мин назад», имя открытого бланка с меткой «локально» для `selected.type === 'local'`, статус таймера, `HH:MM:SS` обратного отсчёта, расписание ЧЧ:ММ — ЧЧ:ММ, прогресс-бар, внизу поле заметки `.monitor-note-field`) и сводка «Компьютеров в сети / Идут экзамены / Ожидают начала». Опрос `GET /api/admin/clients` каждые 2,5 с; обратный отсчёт тикает локально каждую секунду; статусы считаются через `getExamStatus(schedule, now + clockOffsetMs)` из `src/utils/time.js` (то есть по локальному времени компьютера). Пустой список — подсказка открыть приложение на другом компьютере. Тема — светлая, адаптивная (`.monitor-*` в `public/styles.css`).
+- Заметка или название в карточке: компонент `MonitorNoteField` внутри `MonitorPage.jsx` (последний блок `.monitor-note-field`), подпись «Заметка или название», `<input type="text">` с `maxLength=200`, плейсхолдер «Например, Кабинет 204 или заметка…» и `aria-label` с именем компьютера. Сохранение — по `Enter` (вызывает blur) или при потере фокуса (`onBlur` → `api.saveMonitorNote` = `PUT /api/admin/clients/:clientId/note`), `Escape` откатывает к сохранённому и снимает фокус. Статус `.monitor-note-status`: «Сохранение…», «Сохранено» (исчезает через 1,8 с), ошибка. Опрос не перезаписывает поле, пока оно в фокусе, идёт сохранение или есть локальная несохранённая правка; после ответа сервера и при внешнем изменении заметки поле синхронизируется. При 401 вызывается `handleAuthExpired` (очистка токена и форма входа).
 - Имя компьютера: `App.jsx` хранит `customComputerName` (`STORAGE.CLIENT_NAME` = `exam.v4.computerName`, нормализуется `normalizeComputerName`, до 40 символов) и вычисляет `computerName = customComputerName || defaultComputerName(clientId)` (например, «Компьютер 3FA8»). Изменить имя можно в `ComputerNameModal.jsx` — на десктопе по кнопке-чипу `.computer-name-chip` под часами в `Sidebar.jsx`, на мобильных (часы скрыты) по кнопке `.side-btn-name` с иконкой монитора в `.sidebar-actions`. Пустое поле сохраняется как удаление `exam.v4.computerName` и возврат к имени по умолчанию; при сбросе таймера имя не очищается. При сохранении имени `App.jsx` сразу отправляет heartbeat (зависимость `computerName` в эффекте).
 - Heartbeat в `App.jsx`: `clientId` из `STORAGE.CLIENT_ID` (`exam.v4.clientId`, генерируется `uid('client')`), `name: computerName`, `schedule`, `selected` (`{ key, label, type }` текущего `selectedSample` или `null`), `now: Date.now()`. Отправляется сразу при запуске, каждые 5 секунд, при возврате вкладки (`visibilitychange`/`focus`), `online` и через 120 мс после смены имени компьютера, расписания или выбранного бланка. Ошибки сети игнорируются; при `navigator.onLine === false` отправка пропускается.
 - Сервер (`scripts/server.mjs`): `CLIENT_ONLINE_TIMEOUT_MS = 15000`, `CLIENT_RETENTION_MS = 2 ч`, `MAX_MONITOR_CLIENTS = 500` (при переполнении вытесняется самая старая запись), `clockOffsetMs = clamp(clientNow - serverNow, ±24 ч)`. Имя проверяется `sanitizeHeartbeatName` (нестрока → 400, пустое → `defaultComputerName(clientId)`, нормализация `normalizeComputerName`), IP берётся из `req.socket.remoteAddress` (`::ffff:` и `::1` нормализуются), устройство определяется по `User-Agent` (`Windows/macOS/Linux/Android/iOS · Chrome/Firefox/Edge/Opera/Safari`). Периодическая чистка раз в минуту (`setInterval(...).unref()`).
-- **Важно:** heartbeat не должен менять глобальное состояние, `state.json`, `uploads/` и не должен рассылать SSE; `/api/admin/clients` обязан вызывать `requireAdmin`; имена и таймеры остаются локальными (сервер не хранит их на диске).
+- **Важно:** heartbeat не должен менять глобальное состояние, `state.json`, `uploads/` и не должен рассылать SSE; `/api/admin/clients` и `PUT /api/admin/clients/:clientId/note` обязаны вызывать `requireAdmin`; имена и таймеры остаются локальными (сервер не хранит их на диске; на диске сохраняются только заметки администратора в `monitor-notes.json`).
 
 ## Большой экран времени
 
@@ -185,8 +190,15 @@ tests/time.test.mjs
 
 Релиз:
 1. Поднять версию в `package.json` (например `4.2.0`), обновить `CHANGELOG.md`, закоммитить и запушить в `main`.
-2. Поставить тег и запушить его: `git tag v4.2.0 && git push origin v4.2.0`. Workflow `.github/workflows/release.yml` прогонит тесты/сборку и создаст GitHub Release `v4.2.0` (исходники релиза GitHub отдаёт как tarball).
-3. Сервер в админке → «Обновления» → «Проверить обновления» → «Обновить сейчас».
+2. Поставить тег и запушить его: `git tag v4.2.0 && git push origin v4.2.0`. Workflow `.github/workflows/release.yml` прогонит тесты/сборку, выполнит `npm run package` и создаст GitHub Release `v4.2.0`: GitHub прикладывает исходники (tarball/zip), а workflow — готовые к развёртыванию архивы `release/exam-blank-timer-v4.2.0.tar.gz` и `.zip` через `gh release create ... release/exam-blank-timer-*.tar.gz release/exam-blank-timer-*.zip`.
+3. Сервер в админке → «Обновления» → «Проверить обновления» → «Обновить сейчас». Штатный самообновлятор по-прежнему скачивает `latest.tarballUrl` (исходный архив релиза) и пересобирает клиент; готовые архивы нужны для ручного развёртывания.
+
+`scripts/package-release.mjs` (`npm run package`, запускать после `npm run build`):
+- читает версию из `package.json`, создаёт staging-папку `exam-blank-timer-v<версия>` и копирует в неё `dist/`, `public/`, `src/`, `scripts/`, `tests/`, `package.json`, `package-lock.json`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.env.example`, `.gitignore`;
+- проверяет наличие обязательных файлов сборки (`dist/index.html`, `monitor.html`, `app.js`, `monitor.js`, `sw.js`, `pdf.worker.min.mjs`), иначе просит выполнить `npm run build`;
+- не включает `node_modules`, `server-data`, `.git`, `.env`, `archive`, `release`;
+- упаковывает `release/exam-blank-timer-v<версия>.tar.gz` системным `tar` и `.zip` (`bsdtar -a` в Windows, `zip` или `python3 -m zipfile` в Unix), затем удаляет staging; папка `release/` в `.gitignore`;
+- архив готов к запуску без `node_modules`: распаковать и `npm start` (Node.js 22+); `npm install` нужен только для пересборки/обновления.
 
 `scripts/updater.mjs`:
 - `check()`: `getRepoSlug` (env `UPDATE_REPO` → `repository` из `package.json` → `vkust/exam-blank-timer`), `fetchLatestRelease` через GitHub API (заголовки с `User-Agent`, опционально `Authorization` из `GITHUB_TOKEN`/`GH_TOKEN`), `getCurrentInfo` (версия из `package.json`, установленный тег из `installed-release.json` или выведенный `v<version>`, опционально git-ветка/коммит/`dirty`). `updateAvailable = installedTag !== latest.tag && compareVersions(current.version, latest.version) <= 0`; `ahead = current.version > latest.version`.
@@ -217,10 +229,10 @@ tests/time.test.mjs
 8. **Service worker:** `scripts/build.mjs` исключает из кэширования пути `/api/` и `sw.js`; при добавлении новых API-путей сохраняйте это правило.
 9. **Файлы, которые нельзя удалять автоматически:** `server-data/` (настройки и загруженные бланки пользователей), `.env`.
 10. **Документация:** изменения API, хранилищ, команд, релизов или процесса обновления отражайте в `README.md` и `AGENTS.md`. Других файлов инструкций для агентов не создавать.
-11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`.
+11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`; в GitHub Release обязательно прикладывать готовые к развёртыванию архивы `exam-blank-timer-v<версия>.tar.gz` и `.zip` (workflow делает это через `npm run package`), не коммитить `release/`.
 12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits`/`customEdits` обязательна; встроенные и загруженные бланки в админке должны оставаться с одинаковым набором действий (название, кадр/масштаб, удаление); не переименовывать `SampleEditorModal.jsx` обратно в `BuiltinEditorModal.jsx`.
 13. **Локальный режим обычного пользователя:** кнопки «Загрузить файл с устройства» и «Кадрировать» на основной странице не должны требовать вход в админ-панель — без админ-сессии они работают только локально (IndexedDB + `exam.v4.localEdits`) и не обращаются к серверным эндпоинтам; не возвращать раздел «Мои файлы» на экран выбора (`SamplePicker` — один раздел «Бланк»).
-14. **Мониторинг компьютеров:** данные heartbeat хранятся только в памяти (`monitorClients`), не пишутся в `state.json`/`uploads/` и не рассылаются через SSE; `POST /api/client/heartbeat` — публичный с валидацией (включая `name`: нормализация, лимит 40, fallback на `defaultComputerName(clientId)`), `GET /api/admin/clients` — только через `requireAdmin`; на карточке имя компьютера — акцентное, браузер/ОС и IP — вторичные и приглушённые; при сборке должен получаться `dist/monitor.js` и `dist/monitor.html`; не убирать ссылку «Мониторинг» из `AdminPanel.jsx`.
+14. **Мониторинг компьютеров:** данные heartbeat хранятся только в памяти (`monitorClients`), не пишутся в `state.json`/`uploads/` и не рассылаются через SSE; `POST /api/client/heartbeat` — публичный с валидацией (включая `name`: нормализация, лимит 40, fallback на `defaultComputerName(clientId)`), `GET /api/admin/clients` и `PUT /api/admin/clients/:clientId/note` — только через `requireAdmin`; заметки карточек сохраняются в `monitor-notes.json` (до 200 символов, нормализация, пустая удаляет запись, без SSE); на карточке имя компьютера — акцентное, браузер/ОС и IP — вторичные и приглушённые, поле заметки `.monitor-note-field` не должно перезаписываться опросом во время ввода; при сборке должен получаться `dist/monitor.js` и `dist/monitor.html`; не убирать ссылку «Мониторинг» из `AdminPanel.jsx`.
 
 ## Типовые задачи
 

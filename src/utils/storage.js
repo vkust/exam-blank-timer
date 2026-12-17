@@ -15,6 +15,8 @@ export const STORAGE = {
   LOCAL_EDITS: 'exam.v4.localEdits',
   CLIENT_ID: 'exam.v4.clientId',
   CLIENT_NAME: 'exam.v4.computerName',
+  MONITOR_VIEW: 'exam.v4.monitorView',
+  MONITOR_SORT: 'exam.v4.monitorSort',
 };
 
 // Ключи старых версий, которые больше не используются.

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../utils/api.js';
-import { loadAdminToken, saveAdminToken, clearAdminToken } from '../utils/storage.js';
+import {
+  STORAGE, safeGet, safeSet, loadAdminToken, saveAdminToken, clearAdminToken,
+} from '../utils/storage.js';
 import { formatDuration, formatTimeFromMinutes, getExamStatus } from '../utils/time.js';
 import {
   IconMonitor, IconLogout, IconLock, IconAlert, IconClock,
+  IconPen, IconSearch, IconClose, IconCards, IconList, IconCompact,
 } from './Icons.jsx';
 
 const STATUS_LABELS = {
@@ -12,6 +15,37 @@ const STATUS_LABELS = {
   running: 'До конца осталось',
   finished: 'Экзамен завершён',
 };
+
+const MINI_STATUS = {
+  idle: 'не запущен',
+  waiting: 'ожидание',
+  running: 'идёт',
+  finished: 'завершён',
+};
+
+const VIEW_OPTIONS = [
+  { id: 'cards', label: 'Карточки', title: 'Подробные карточки', Icon: IconCards },
+  { id: 'list', label: 'Список', title: 'Компактный список', Icon: IconList },
+  { id: 'mini', label: 'Минималистичный', title: 'Минималистичный вид', Icon: IconCompact },
+];
+
+const SORT_OPTIONS = [
+  { id: 'online', label: 'В сети, затем по имени' },
+  { id: 'name', label: 'По имени компьютера' },
+  { id: 'blank', label: 'По названию бланка' },
+  { id: 'timer', label: 'По статусу таймера' },
+  { id: 'recent', label: 'По последней активности' },
+];
+
+const FILTER_OPTIONS = [
+  { id: 'all', label: 'Все', title: 'Все компьютеры' },
+  { id: 'online', label: 'В сети', title: 'Компьютеры в сети' },
+  { id: 'offline', label: 'Не в сети', title: 'Компьютеры не в сети' },
+  { id: 'running', label: 'Идут', title: 'Идут экзамены' },
+  { id: 'waiting', label: 'Ожидают', title: 'Ожидают начала' },
+  { id: 'finished', label: 'Завершены', title: 'Экзамен завершён' },
+  { id: 'idle', label: 'Без таймера', title: 'Таймер не запущен' },
+];
 
 function formatAgo(ms) {
   const sec = Math.max(0, Math.round(ms / 1000));
@@ -29,7 +63,7 @@ function formatUpdated(ts) {
 
 const NOTE_MAX_LENGTH = 200;
 
-/** Свободное поле заметки/названия в карточке компьютера. Сохраняется на сервере по Enter или при потере фокуса. */
+/** Свободное поле заметки/названия. Сохраняется на сервере по Enter или при потере фокуса. */
 function MonitorNoteField({ clientId, computerName, note, token, onAuthError }) {
   const inputId = `monitor-note-${clientId}`;
   const [value, setValue] = useState(note || '');
@@ -143,20 +177,16 @@ function MonitorNoteField({ clientId, computerName, note, token, onAuthError }) 
 
   return (
     <div className="monitor-note-field">
-      <div className="monitor-note-label">
-        <label htmlFor={inputId}>Заметка или название</label>
-        <span className={`monitor-note-status${statusClass}`} aria-live="polite">
-          {statusText}
-        </span>
-      </div>
+      <span className="monitor-note-icon" aria-hidden="true"><IconPen size={13} /></span>
       <input
         id={inputId}
         type="text"
-        className="monitor-note-input"
+        className={`monitor-note-input${statusText ? ' has-status' : ''}`}
         value={value}
         maxLength={NOTE_MAX_LENGTH}
-        placeholder="Например, Кабинет 204 или заметка…"
-        aria-label={`Заметка или название для компьютера ${computerName}`}
+        placeholder="Заметка…"
+        aria-label={`Заметка для компьютера ${computerName}`}
+        title="Заметка или название. Enter — сохранить, Esc — отменить"
         autoComplete="off"
         disabled={status === 'saving'}
         onFocus={() => { focusedRef.current = true; }}
@@ -164,7 +194,191 @@ function MonitorNoteField({ clientId, computerName, note, token, onAuthError }) 
         onChange={handleChange}
         onKeyDown={handleKeyDown}
       />
+      {statusText && (
+        <span className={`monitor-note-status${statusClass}`} aria-live="polite">
+          {statusText}
+        </span>
+      )}
     </div>
+  );
+}
+
+function ClientCard({ client, token, onAuthError }) {
+  const { status, rem, progress } = client.examStatus;
+  const urgent = status === 'running' && rem <= 5 * 60 * 1000;
+  const selected = client.selected;
+  const computerName = client.name || 'Компьютер';
+  return (
+    <article className={`monitor-card${client.online ? '' : ' is-offline'}`}>
+      <div className="monitor-card-head">
+        <div className="monitor-device-wrap">
+          <span className={`monitor-online-dot${client.online ? ' is-on' : ''}`} aria-hidden="true" />
+          <div className="monitor-device-text">
+            <strong className="monitor-computer-name" title={computerName}>
+              {computerName}
+            </strong>
+            <span className="monitor-device-meta">
+              <span className="monitor-browser" title="Браузер и операционная система">
+                {client.device || 'Браузер'}
+              </span>
+              {client.ip && <span className="monitor-meta-sep" aria-hidden="true">·</span>}
+              <span className="monitor-ip mono">{client.ip || '—'}</span>
+            </span>
+          </div>
+        </div>
+        <span className={`monitor-presence${client.online ? ' is-on' : ''}`}>
+          {client.online ? 'в сети' : `не в сети · ${formatAgo(client.lastSeenAgo)}`}
+        </span>
+      </div>
+
+      <div className="monitor-sample">
+        <span className="monitor-label">Открытый бланк</span>
+        {selected ? (
+          <strong className="monitor-sample-name" title={selected.label}>
+            <span className="monitor-sample-text">{selected.label}</span>
+            {selected.type === 'local' && <span className="monitor-local-tag">локально</span>}
+          </strong>
+        ) : (
+          <span className="monitor-sample-empty">Бланк не выбран (экран выбора)</span>
+        )}
+      </div>
+
+      <div className={`monitor-timer is-${status}`}>
+        <div className="monitor-timer-top">
+          <span className={`status-pill is-${status}`}>{STATUS_LABELS[status]}</span>
+          {client.schedule && (
+            <span className="monitor-schedule mono">
+              {formatTimeFromMinutes(client.schedule.startMinutes)} — {formatTimeFromMinutes(client.schedule.endMinutes)}
+            </span>
+          )}
+        </div>
+        <span className={`monitor-countdown mono is-${status}${urgent ? ' is-urgent' : ''}`}>
+          {formatDuration(rem)}
+        </span>
+        {(status === 'running' || status === 'finished') && (
+          <div className="monitor-progress" aria-hidden="true">
+            <div
+              className={`monitor-progress-fill${status === 'finished' || urgent ? ' is-danger' : ''}`}
+              style={{ width: `${Math.round(progress * 100)}%` }}
+            />
+          </div>
+        )}
+        {!client.schedule && (
+          <span className="monitor-no-schedule">Время экзамена на этом компьютере не задано</span>
+        )}
+      </div>
+
+      <MonitorNoteField
+        clientId={client.clientId}
+        computerName={computerName}
+        note={client.note || ''}
+        token={token}
+        onAuthError={onAuthError}
+      />
+    </article>
+  );
+}
+
+function ClientListRow({ client, token, onAuthError }) {
+  const { status, rem } = client.examStatus;
+  const urgent = status === 'running' && rem <= 5 * 60 * 1000;
+  const selected = client.selected;
+  const computerName = client.name || 'Компьютер';
+  return (
+    <div className={`monitor-list-row${client.online ? '' : ' is-offline'}`} role="row">
+      <div className="monitor-list-cell monitor-list-device" role="cell" data-label="Компьютер">
+        <div className="monitor-list-device-top">
+          <span className={`monitor-online-dot${client.online ? ' is-on' : ''}`} aria-hidden="true" />
+          <strong className="monitor-computer-name" title={computerName}>{computerName}</strong>
+          <span className={`monitor-presence monitor-list-presence${client.online ? ' is-on' : ''}`}>
+            {client.online ? 'в сети' : `не в сети · ${formatAgo(client.lastSeenAgo)}`}
+          </span>
+        </div>
+        <span className="monitor-device-meta">
+          <span className="monitor-browser">{client.device || 'Браузер'}</span>
+          {client.ip && <span className="monitor-meta-sep" aria-hidden="true">·</span>}
+          <span className="monitor-ip mono">{client.ip || '—'}</span>
+        </span>
+      </div>
+
+      <div className="monitor-list-cell monitor-list-blank" role="cell" data-label="Бланк">
+        {selected ? (
+          <strong className="monitor-list-sample" title={selected.label}>
+            <span className="monitor-list-sample-text">{selected.label}</span>
+            {selected.type === 'local' && <span className="monitor-local-tag">локально</span>}
+          </strong>
+        ) : (
+          <span className="monitor-sample-empty">Бланк не выбран</span>
+        )}
+      </div>
+
+      <div className="monitor-list-cell monitor-list-timer" role="cell" data-label="Таймер">
+        <div className="monitor-list-timer-top">
+          <span className={`status-pill is-${status}`}>{STATUS_LABELS[status]}</span>
+          {client.schedule && (
+            <span className="monitor-schedule mono">
+              {formatTimeFromMinutes(client.schedule.startMinutes)} — {formatTimeFromMinutes(client.schedule.endMinutes)}
+            </span>
+          )}
+        </div>
+        <span className={`monitor-list-countdown mono is-${status}${urgent ? ' is-urgent' : ''}`}>
+          {formatDuration(rem)}
+        </span>
+      </div>
+
+      <div className="monitor-list-cell monitor-list-note" role="cell">
+        <MonitorNoteField
+          clientId={client.clientId}
+          computerName={computerName}
+          note={client.note || ''}
+          token={token}
+          onAuthError={onAuthError}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ClientMiniCard({ client, token, onAuthError }) {
+  const { status, rem } = client.examStatus;
+  const urgent = status === 'running' && rem <= 5 * 60 * 1000;
+  const selected = client.selected;
+  const computerName = client.name || 'Компьютер';
+  const sampleText = selected ? selected.label : 'Бланк не выбран';
+  return (
+    <article className={`monitor-mini-card${client.online ? '' : ' is-offline'}`}>
+      <div className="monitor-mini-head">
+        <span
+          className={`monitor-online-dot${client.online ? ' is-on' : ''}`}
+          title={client.online ? 'в сети' : `не в сети · ${formatAgo(client.lastSeenAgo)}`}
+          aria-hidden="true"
+        />
+        <strong className="monitor-mini-name" title={computerName}>{computerName}</strong>
+        <span className={`monitor-mini-status is-${status}`}>{MINI_STATUS[status]}</span>
+      </div>
+      <div className="monitor-mini-main">
+        <span className="monitor-mini-sample" title={sampleText}>
+          <span className="monitor-mini-sample-text">{sampleText}</span>
+          {selected?.type === 'local' && <span className="monitor-local-tag">локально</span>}
+        </span>
+        <span className={`monitor-mini-countdown mono is-${status}${urgent ? ' is-urgent' : ''}`}>
+          {formatDuration(rem)}
+        </span>
+      </div>
+      <div className="monitor-mini-meta">
+        <span className="monitor-mini-browser">
+          {client.online ? (client.device || 'Браузер') : `не в сети · ${formatAgo(client.lastSeenAgo)}`}
+        </span>
+        <span className="monitor-mini-ip mono">{client.ip || '—'}</span>
+      </div>
+      <MonitorNoteField
+        clientId={client.clientId}
+        computerName={computerName}
+        note={client.note || ''}
+        token={token}
+        onAuthError={onAuthError}
+      />
+    </article>
   );
 }
 
@@ -177,6 +391,21 @@ export default function MonitorPage() {
   const [fetchError, setFetchError] = useState('');
   const [fetchedAt, setFetchedAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const [view, setView] = useState(() => {
+    const saved = safeGet(STORAGE.MONITOR_VIEW);
+    return VIEW_OPTIONS.some((v) => v.id === saved) ? saved : 'cards';
+  });
+  const [sort, setSort] = useState(() => {
+    const saved = safeGet(STORAGE.MONITOR_SORT);
+    return SORT_OPTIONS.some((s) => s.id === saved) ? saved : 'online';
+  });
+  const [query, setQuery] = useState('');
+  const [filterKind, setFilterKind] = useState('all');
+  const [onlyNotes, setOnlyNotes] = useState(false);
+  const collator = useMemo(() => new Intl.Collator('ru', { numeric: true, sensitivity: 'base' }), []);
+
+  useEffect(() => { safeSet(STORAGE.MONITOR_VIEW, view); }, [view]);
+  useEffect(() => { safeSet(STORAGE.MONITOR_SORT, sort); }, [sort]);
 
   // Тик каждую секунду для обратного отсчёта
   useEffect(() => {
@@ -277,6 +506,65 @@ export default function MonitorPage() {
     };
   }), [clients, now]);
 
+  const filterCounts = useMemo(() => {
+    const counts = { all: 0, online: 0, offline: 0, running: 0, waiting: 0, finished: 0, idle: 0, notes: 0 };
+    for (const client of enriched) {
+      counts.all += 1;
+      counts[client.online ? 'online' : 'offline'] += 1;
+      counts[client.examStatus.status] += 1;
+      if (String(client.note || '').trim()) counts.notes += 1;
+    }
+    return counts;
+  }, [enriched]);
+
+  const visibleClients = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = enriched.filter((client) => {
+      if (filterKind === 'online' && !client.online) return false;
+      if (filterKind === 'offline' && client.online) return false;
+      if (!['all', 'online', 'offline'].includes(filterKind) && client.examStatus.status !== filterKind) return false;
+      if (onlyNotes && !String(client.note || '').trim()) return false;
+      if (q) {
+        const hay = [
+          client.name, client.note, client.selected?.label, client.device, client.ip,
+          STATUS_LABELS[client.examStatus.status],
+        ].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const statusOrder = { running: 0, waiting: 1, finished: 2, idle: 3 };
+    return filtered.sort((a, b) => {
+      const onlineDiff = Number(b.online) - Number(a.online);
+      const nameCmp = collator.compare(String(a.name || ''), String(b.name || ''));
+      if (sort === 'name') return nameCmp || onlineDiff;
+      if (sort === 'blank') {
+        return collator.compare(
+          String(a.selected?.label || 'яяя'),
+          String(b.selected?.label || 'яяя'),
+        ) || nameCmp || onlineDiff;
+      }
+      if (sort === 'timer') {
+        const orderDiff = (statusOrder[a.examStatus.status] ?? 9) - (statusOrder[b.examStatus.status] ?? 9);
+        return orderDiff || (a.examStatus.rem - b.examStatus.rem) || nameCmp;
+      }
+      if (sort === 'recent') {
+        return (b.lastSeen - a.lastSeen) || onlineDiff || nameCmp;
+      }
+      return onlineDiff || nameCmp || collator.compare(
+        String(a.selected?.label || 'яяя'),
+        String(b.selected?.label || 'яяя'),
+      );
+    });
+  }, [enriched, query, filterKind, onlyNotes, sort, collator]);
+
+  const hasActiveFilters = Boolean(query.trim()) || filterKind !== 'all' || onlyNotes;
+  const resetFilters = () => {
+    setQuery('');
+    setFilterKind('all');
+    setOnlyNotes(false);
+  };
+
   const onlineCount = enriched.filter((c) => c.online).length;
   const runningCount = enriched.filter((c) => c.online && c.examStatus.status === 'running').length;
   const waitingCount = enriched.filter((c) => c.online && c.examStatus.status === 'waiting').length;
@@ -365,6 +653,102 @@ export default function MonitorPage() {
         </div>
       </div>
 
+      {enriched.length > 0 && (
+        <div className="monitor-toolbar">
+          <div className="monitor-toolbar-row">
+            <div className="monitor-search">
+              <span className="monitor-search-icon" aria-hidden="true"><IconSearch size={15} /></span>
+              <input
+                type="search"
+                className="monitor-search-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Поиск: имя, бланк, заметка, IP…"
+                aria-label="Поиск компьютеров"
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="monitor-search-clear"
+                  onClick={() => setQuery('')}
+                  aria-label="Очистить поиск"
+                  title="Очистить поиск"
+                >
+                  <IconClose size={14} />
+                </button>
+              )}
+            </div>
+
+            <label className="monitor-sort">
+              <span className="monitor-sort-label">Сортировка</span>
+              <select
+                className="monitor-select"
+                value={sort}
+                onChange={(e) => setSort(e.target.value)}
+                aria-label="Сортировка компьютеров"
+              >
+                {SORT_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <div className="monitor-view-switch" role="group" aria-label="Вид отображения">
+              {VIEW_OPTIONS.map(({ id, label, title, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`monitor-view-btn${view === id ? ' is-active' : ''}`}
+                  aria-pressed={view === id}
+                  title={title}
+                  onClick={() => setView(id)}
+                >
+                  <Icon size={15} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="monitor-filters-row">
+            <div className="monitor-filter-chips" role="group" aria-label="Фильтр компьютеров">
+              {FILTER_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={`monitor-filter-chip${filterKind === option.id ? ' is-active' : ''}`}
+                  aria-pressed={filterKind === option.id}
+                  title={option.title}
+                  onClick={() => setFilterKind(option.id)}
+                >
+                  {option.label}
+                  <span className="monitor-filter-chip-count">{filterCounts[option.id] ?? 0}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`monitor-filter-chip monitor-filter-notes${onlyNotes ? ' is-active' : ''}`}
+                aria-pressed={onlyNotes}
+                title="Только компьютеры с заполненной заметкой"
+                onClick={() => setOnlyNotes((value) => !value)}
+              >
+                <IconPen size={12} />
+                С заметкой
+                <span className="monitor-filter-chip-count">{filterCounts.notes}</span>
+              </button>
+            </div>
+            {hasActiveFilters && (
+              <button type="button" className="monitor-filter-reset" onClick={resetFilters}>
+                Сбросить фильтры
+              </button>
+            )}
+            <span className="monitor-filter-count" role="status">
+              Показано {visibleClients.length} из {enriched.length}
+            </span>
+          </div>
+        </div>
+      )}
+
       {data === null && !fetchError ? (
         <div className="monitor-empty" role="status">
           <span className="spinner" aria-hidden="true" />
@@ -379,90 +763,61 @@ export default function MonitorPage() {
             автоматически в течение нескольких секунд.
           </p>
         </div>
+      ) : visibleClients.length === 0 ? (
+        <div className="monitor-empty monitor-empty-filtered">
+          <span className="monitor-empty-icon"><IconSearch size={26} /></span>
+          <h2>Ничего не найдено</h2>
+          <p>Попробуйте изменить запрос или сбросить фильтры.</p>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={resetFilters}>
+            Сбросить фильтры
+          </button>
+        </div>
+      ) : view === 'cards' ? (
+        <div className="monitor-grid" aria-label="Компьютеры">
+          {visibleClients.map((client) => (
+            <ClientCard
+              key={client.clientId}
+              client={client}
+              token={token.token}
+              onAuthError={handleAuthExpired}
+            />
+          ))}
+        </div>
+      ) : view === 'list' ? (
+        <div className="monitor-list" role="table" aria-label="Компьютеры">
+          <div className="monitor-list-head" role="row">
+            <span role="columnheader">Компьютер</span>
+            <span role="columnheader">Бланк</span>
+            <span role="columnheader">Таймер</span>
+            <span role="columnheader">Заметка</span>
+          </div>
+          {visibleClients.map((client) => (
+            <ClientListRow
+              key={client.clientId}
+              client={client}
+              token={token.token}
+              onAuthError={handleAuthExpired}
+            />
+          ))}
+        </div>
       ) : (
-        <div className="monitor-grid">
-          {enriched.map((client) => {
-            const { status, rem, progress } = client.examStatus;
-            const urgent = status === 'running' && rem <= 5 * 60 * 1000;
-            const selected = client.selected;
-            return (
-              <article className={`monitor-card${client.online ? '' : ' is-offline'}`} key={client.clientId}>
-                <div className="monitor-card-head">
-                  <div className="monitor-device-wrap">
-                    <span className={`monitor-online-dot${client.online ? ' is-on' : ''}`} aria-hidden="true" />
-                    <div className="monitor-device-text">
-                      <strong className="monitor-computer-name" title={client.name || 'Компьютер'}>
-                        {client.name || 'Компьютер'}
-                      </strong>
-                      <span className="monitor-device-meta">
-                        <span className="monitor-browser" title="Браузер и операционная система">
-                          {client.device || 'Браузер'}
-                        </span>
-                        {client.ip && <span className="monitor-meta-sep" aria-hidden="true">·</span>}
-                        <span className="monitor-ip mono">{client.ip || '—'}</span>
-                      </span>
-                    </div>
-                  </div>
-                  <span className={`monitor-presence${client.online ? ' is-on' : ''}`}>
-                    {client.online ? 'в сети' : `не в сети · ${formatAgo(client.lastSeenAgo)}`}
-                  </span>
-                </div>
-
-                <div className="monitor-sample">
-                  <span className="monitor-label">Открытый бланк</span>
-                  {selected ? (
-                    <strong className="monitor-sample-name" title={selected.label}>
-                      <span className="monitor-sample-text">{selected.label}</span>
-                      {selected.type === 'local' && <span className="monitor-local-tag">локально</span>}
-                    </strong>
-                  ) : (
-                    <span className="monitor-sample-empty">Бланк не выбран (экран выбора)</span>
-                  )}
-                </div>
-
-                <div className={`monitor-timer is-${status}`}>
-                  <div className="monitor-timer-top">
-                    <span className={`status-pill is-${status}`}>{STATUS_LABELS[status]}</span>
-                    {client.schedule && (
-                      <span className="monitor-schedule mono">
-                        {formatTimeFromMinutes(client.schedule.startMinutes)} — {formatTimeFromMinutes(client.schedule.endMinutes)}
-                      </span>
-                    )}
-                  </div>
-                  <span className={`monitor-countdown mono is-${status}${urgent ? ' is-urgent' : ''}`}>
-                    {formatDuration(rem)}
-                  </span>
-                  {(status === 'running' || status === 'finished') && (
-                    <div className="monitor-progress" aria-hidden="true">
-                      <div
-                        className={`monitor-progress-fill${status === 'finished' || urgent ? ' is-danger' : ''}`}
-                        style={{ width: `${Math.round(progress * 100)}%` }}
-                      />
-                    </div>
-                  )}
-                  {!client.schedule && (
-                    <span className="monitor-no-schedule">Время экзамена на этом компьютере не задано</span>
-                  )}
-                </div>
-
-                <MonitorNoteField
-                  clientId={client.clientId}
-                  computerName={client.name || 'Компьютер'}
-                  note={client.note || ''}
-                  token={token.token}
-                  onAuthError={handleAuthExpired}
-                />
-              </article>
-            );
-          })}
+        <div className="monitor-mini-grid" aria-label="Компьютеры">
+          {visibleClients.map((client) => (
+            <ClientMiniCard
+              key={client.clientId}
+              client={client}
+              token={token.token}
+              onAuthError={handleAuthExpired}
+            />
+          ))}
         </div>
       )}
 
       <p className="monitor-footer-note">
         Компьютеры отправляют данные каждые 5 секунд; компьютер считается офлайн, если данных нет
         дольше 15 секунд. Имя компьютера можно изменить в приложении на самом компьютере — нажмите
-        на название под часами. Заметка или название в карточке сохраняются на сервере по Enter или
-        при переходе к другому полю. Таймеры и выбранные бланки хранятся локально на каждом компьютере.
+        на название под часами. Заметка сохраняется в поле «Заметка…» по Enter или при переходе к
+        другому полю. Таймеры и выбранные бланки хранятся локально на каждом компьютере.
       </p>
     </div>
   );

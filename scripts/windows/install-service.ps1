@@ -20,6 +20,12 @@ $AppDir = $PSScriptRoot
 $NodeExe = Join-Path $AppDir 'node\node.exe'
 $NssmExe = Join-Path $AppDir 'service\nssm.exe'
 
+if ($AppDir.ToLowerInvariant() -like '*\inetpub\wwwroot\*') {
+    Write-Host 'ВНИМАНИЕ: приложение находится внутри C:\inetpub\wwwroot — файлы .env и server-data могут быть доступны через IIS по HTTP!' -ForegroundColor Yellow
+    Write-Host 'Рекомендуется перенести папку в C:\apps\exam (вне wwwroot) и запустить установщик заново.' -ForegroundColor Yellow
+    Write-Host ''
+}
+
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'Требуются права администратора. Запустите install-service.cmd от имени администратора.' -ForegroundColor Red
@@ -120,6 +126,19 @@ $errLog = Join-Path $logsDir 'service.err.log'
 New-Item -ItemType File -Force -Path $outLog | Out-Null
 New-Item -ItemType File -Force -Path $errLog | Out-Null
 
+function Get-PortListenerInfo {
+    param([int]$P)
+    try {
+        $conn = Get-NetTCPConnection -LocalPort $P -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($conn) {
+            $procName = 'неизвестный процесс'
+            try { $procName = (Get-Process -Id $conn.OwningProcess -ErrorAction Stop).ProcessName } catch { }
+            return "PID $($conn.OwningProcess) ($procName)"
+        }
+    } catch { }
+    return $null
+}
+
 $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existingService) {
     Write-Host "Служба $ServiceName уже установлена — переустанавливаю..."
@@ -129,6 +148,15 @@ if ($existingService) {
     }
     & $NssmExe remove $ServiceName confirm 2>$null | Out-Null
     Start-Sleep -Seconds 1
+}
+
+for ($i = 0; $i -lt 10; $i++) {
+    $portOwner = Get-PortListenerInfo -P $Port
+    if (-not $portOwner) { break }
+    Start-Sleep -Milliseconds 300
+}
+if ($portOwner) {
+    throw "Порт $Port уже занят: $portOwner. Остановите этот процесс (например, ранее запущенный вручную start.cmd) и повторите установку."
 }
 
 function Invoke-Nssm {
@@ -156,7 +184,11 @@ Invoke-Nssm set $ServiceName AppExit Default Restart
 Invoke-Nssm set $ServiceName AppRestartDelay 3000
 
 Write-Host "Запуск службы $ServiceName..."
-Invoke-Nssm start $ServiceName
+& $NssmExe start $ServiceName | Out-Null
+$startCode = $LASTEXITCODE
+if ($startCode -ne 0) {
+    Write-Host "nssm start вернул код $startCode — проверяю журналы приложения..." -ForegroundColor Yellow
+}
 
 $healthUrl = "http://127.0.0.1:$Port$BasePath/api/state"
 $ready = $false
@@ -167,16 +199,26 @@ for ($i = 0; $i -lt 40; $i++) {
         if ($resp.StatusCode -eq 200) { $ready = $true; break }
     } catch { }
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    if (-not $svc -or $svc.Status -eq 'Stopped') { break }
+    if (-not $svc -or $svc.Status -eq 'Stopped' -or $svc.Status -eq 'Paused') { break }
 }
 
 if (-not $ready) {
+    $svcNow = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     Write-Host "Служба не ответила на $healthUrl." -ForegroundColor Red
-    if (Test-Path -LiteralPath $errLog) {
-        Write-Host 'Последние строки logs\service.err.log:' -ForegroundColor Yellow
-        Get-Content -LiteralPath $errLog -Tail 20 | ForEach-Object { Write-Host $_ }
+    if ($svcNow) { Write-Host "  Текущий статус службы: $($svcNow.Status)" }
+    foreach ($pair in @(@('service.err.log', $errLog), @('service.out.log', $outLog))) {
+        Write-Host "Последние строки logs\$($pair[0]):" -ForegroundColor Yellow
+        if (Test-Path -LiteralPath $pair[1]) {
+            $content = @(Get-Content -LiteralPath $pair[1] -Tail 25 -ErrorAction SilentlyContinue)
+            if ($content.Count -eq 0) { Write-Host '  (файл пуст)' } else { $content | ForEach-Object { Write-Host "  $_" } }
+        } else {
+            Write-Host '  (файла нет)'
+        }
     }
-    throw 'Не удалось запустить службу. Проверьте, что порт свободен, и посмотрите logs\service.err.log.'
+    Write-Host "Подсказка: проверьте, что порт $Port свободен, и попробуйте запустить сервер вручную:" -ForegroundColor Yellow
+    Write-Host "  cd /d `"$AppDir`""
+    Write-Host '  node\node.exe --env-file-if-exists=.env scripts\start.mjs'
+    throw 'Не удалось запустить службу. Исправьте причину из журнала выше и повторите install-service.cmd.'
 }
 
 $ruleName = "Exam Timer (TCP $Port)"

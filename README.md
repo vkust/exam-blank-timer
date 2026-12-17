@@ -66,7 +66,7 @@ install-service.cmd -Port 89 -BasePath /exam -ServiceName ExamTimer -AdminPasswo
 - `-ServiceName ExamTimer` — имя службы Windows;
 - `-SkipFirewall` — не добавлять правило брандмауэра.
 
-Управление службой: `Get-Service ExamTimer`, `Restart-Service ExamTimer`, `Stop-Service ExamTimer`, `Start-Service ExamTimer`. Логи пишутся в `logs\service.out.log` и `logs\service.err.log` (ротация по 5 МБ), данные — в `server-data\`. При обновлении через админку служба сама пересоберёт клиент встроенным npm (нужен интернет) и продолжит работу.
+Управление службой: `Get-Service ExamTimer`, `Restart-Service ExamTimer`, `Stop-Service ExamTimer`, `Start-Service ExamTimer`. Логи пишутся в `logs\service.out.log` и `logs\service.err.log` (ротация по 5 МБ), данные — в `server-data\`. Если служба не запустилась (включая статус `SERVICE_PAUSED` — обычно это значит, что Node-процесс сразу завершился), установщик показывает статус службы и последние строки обоих логов; перед установкой он также проверяет, не занят ли порт другим процессом, и предупреждает, если папка приложения лежит внутри `C:\inetpub\wwwroot` (оттуда `.env` и `server-data` могут быть доступны по HTTP через IIS — держите приложение вне `wwwroot`, например в `C:\apps\exam`). При обновлении через админку служба сама пересоберёт клиент встроенным npm (нужен интернет) и продолжит работу.
 
 Удаление службы (файлы, `.env`, `server-data` и логи сохраняются):
 

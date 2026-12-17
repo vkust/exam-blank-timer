@@ -92,10 +92,27 @@ async function git(root, args) {
   });
 }
 
+function findBundledNpmCli() {
+  const nodeDir = path.dirname(process.execPath);
+  const candidates = process.platform === 'win32'
+    ? [path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+    : [
+      path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    ];
+  for (const candidate of candidates) {
+    try { if (fs.existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  return null;
+}
+
 async function npm(root, args, onLine) {
   const isWin = process.platform === 'win32';
-  const cmd = isWin ? (process.env.ComSpec || 'cmd.exe') : 'npm';
-  const cmdArgs = isWin ? ['/d', '/s', '/c', `npm ${args.join(' ')}`] : args;
+  const npmCli = findBundledNpmCli();
+  const cmd = npmCli ? process.execPath : (isWin ? (process.env.ComSpec || 'cmd.exe') : 'npm');
+  const cmdArgs = npmCli
+    ? [npmCli, ...args]
+    : (isWin ? ['/d', '/s', '/c', `npm ${args.join(' ')}`] : args);
   const res = await runCommand(cmd, cmdArgs, {
     cwd: root,
     env: { ...process.env, NO_COLOR: '1', npm_config_fund: 'false', npm_config_update_notifier: 'false' },

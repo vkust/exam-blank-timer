@@ -35,12 +35,46 @@ $env:ADMIN_PASSWORD='мой-пароль'; npm start
 В каждом GitHub Release, кроме автоматических архивов исходников, приложены готовые к развёртыванию архивы:
 
 - **Автономные архивы со встроенным Node.js 22 LTS и npm:**
-  - `exam-blank-timer-vX.Y.Z-windows-x64.zip` — для Windows x64, запуск `start.cmd`;
+  - `exam-blank-timer-vX.Y.Z-windows-x64.zip` — для Windows x64: запуск `start.cmd` вручную или установка службы Windows через `install-service.cmd` (внутри NSSM, по умолчанию служба `ExamTimer`, порт 89, путь `/exam`, автозапуск);
   - `exam-blank-timer-vX.Y.Z-linux-x64.tar.gz` — для Linux x64, запуск `./start.sh`.
-  Внутри уже собранный `dist/`, исходники, скрипты, документация, `.env.example`, а также папка `node/` со встроенными Node.js и npm и стартовые скрипты. **На сервере не нужно устанавливать Node.js и npm и выполнять `npm install`:** достаточно распаковать архив и запустить `start.cmd` (Windows) или `./start.sh` (Linux). Сервер работает, пока запущен процесс (окно консоли/служба).
+  Внутри уже собранный `dist/`, исходники, скрипты, документация, `.env.example`, а также папка `node/` со встроенными Node.js и npm и стартовые скрипты. **На сервере не нужно устанавливать Node.js и npm и выполнять `npm install`:** достаточно распаковать архив и запустить `start.cmd` (Windows) / `install-service.cmd` для постоянной службы или `./start.sh` (Linux).
 - **Универсальные архивы без Node.js:** `exam-blank-timer-vX.Y.Z.zip` и `exam-blank-timer-vX.Y.Z.tar.gz` — те же файлы приложения и собранный `dist/`, но без встроенного Node.js; для запуска нужен установленный Node.js 22+ и команда `npm start`.
 
 Во всех архивах нет `node_modules`, `server-data`, `.git`, `.env`, `archive` и `release`. Настройки и данные создаются рядом при первом запуске (в `server-data/`), пароль администратора задаётся в `.env` (скопируйте `.env.example`) или переменной `ADMIN_PASSWORD`.
+
+### Установка как службы Windows (порт 89, без IIS-прокси)
+
+Если порт 80 занят другим сайтом, проще всего запустить приложение на отдельном порту (по умолчанию **89**) как службу Windows — тогда IP клиентов реальный автоматически, без прокси и заголовков.
+
+1. Распакуйте `exam-blank-timer-vX.Y.Z-windows-x64.zip` в папку без пробелов, например `C:\apps\exam`.
+2. Запустите **`install-service.cmd`** от имени администратора (правой кнопкой → «Запуск от имени администратора»; при двойном клике скрипт сам запросит повышение прав). Что он сделает:
+   - создаст/обновит `.env`: `PORT=89`, `HOST=0.0.0.0`, `BASE_PATH=/exam`, `TRUST_PROXY=0`, `ADMIN_PASSWORD` (сгенерирует случайный, если пароля ещё нет) и `SESSION_SECRET`;
+   - установит службу Windows **`ExamTimer`** с автозапуском через встроенный NSSM и встроенный Node.js/npm (служба работает без входа пользователя в систему и перезапускает сервер при сбое);
+   - добавит входящее правило брандмауэра `Exam Timer (TCP 89)`;
+   - запустит службу и проверит `http://127.0.0.1:89/exam/api/state`.
+3. Готовый адрес: **`http://имя-сервера:89/exam/`** (на сервере — `http://127.0.0.1:89/exam/`). Сгенерированный пароль администратора печатается в конце установки и сохраняется в `.env`.
+
+Параметры установки (запускайте из командной строки, открытой от имени администратора, чтобы передать аргументы):
+
+```bat
+install-service.cmd -Port 89 -BasePath /exam -ServiceName ExamTimer -AdminPassword "СвойПароль"
+```
+
+- `-Port 89` — порт (любой свободный);
+- `-BasePath /exam` — путь в URL; укажите `-BasePath /`, чтобы открывать приложение просто по `http://имя-сервера:89/`;
+- `-AdminPassword "..."` — свой пароль администратора (иначе будет сгенерирован и записан в `.env`);
+- `-ServiceName ExamTimer` — имя службы Windows;
+- `-SkipFirewall` — не добавлять правило брандмауэра.
+
+Управление службой: `Get-Service ExamTimer`, `Restart-Service ExamTimer`, `Stop-Service ExamTimer`, `Start-Service ExamTimer`. Логи пишутся в `logs\service.out.log` и `logs\service.err.log` (ротация по 5 МБ), данные — в `server-data\`. При обновлении через админку служба сама пересоберёт клиент встроенным npm (нужен интернет) и продолжит работу.
+
+Удаление службы (файлы, `.env`, `server-data` и логи сохраняются):
+
+```bat
+uninstall-service.cmd
+```
+
+Вручную без службы приложение запускается через `start.cmd` (окно консоли должно оставаться открытым). Служба и ручной запуск используют один и тот же порт, поэтому не запускайте их одновременно.
 
 ### Развёртывание на Windows Server за IIS (`/exam` на порту 80)
 
@@ -118,6 +152,13 @@ $env:ADMIN_PASSWORD='мой-пароль'; npm start
 - репозиторий для проверки берётся из `repository` в `package.json` (сейчас `vkust/exam-blank-timer`); можно переопределить переменной `UPDATE_REPO=owner/repo`;
 - для приватного репозитория или увеличения лимита GitHub API задайте `GITHUB_TOKEN` (или `GH_TOKEN`);
 - после `git push` в `main` без создания релиза сервер обновление не увидит.
+
+## Что нового в версии 4.12.0
+
+- **Установка как службы Windows в один шаг.** В автономный Windows-архив добавлены `install-service.cmd` / `install-service.ps1`, `uninstall-service.cmd` / `uninstall-service.ps1` и NSSM 2.24 (`service\nssm.exe`). По умолчанию установщик создаёт автозапускаемую службу `ExamTimer` на порту **89** с путём **`/exam`**, адресом `http://сервер:89/exam/`, реальным IP клиентов (без прокси), случайным паролем администратора, правилом брандмауэра для порта и логами в `logs\`. Нужны только права администратора — Node.js/npm уже внутри архива.
+- Установщик поддерживает параметры `-Port`, `-BasePath`, `-ServiceName`, `-AdminPassword`, `-SkipFirewall`; удаление службы и правила брандмауэра — `uninstall-service.cmd` (данные и `.env` сохраняются).
+- Самообновление теперь само находит встроенный npm рядом с `node.exe` (не зависит от `PATH`), поэтому обновления через админку работают и у службы NSSM.
+- `.env.example` и README дополнены инструкцией по установке службы Windows на порту 89.
 
 ## Что нового в версии 4.11.0
 
@@ -289,10 +330,11 @@ $env:ADMIN_PASSWORD='мой-пароль'; npm start
 │  ├─ build.mjs             # esbuild-сборка + генерация sw.js
 │  ├─ start.mjs             # супервизор: запускает server.mjs и перезапускает после обновления
 │  ├─ server.mjs            # Node-сервер: статика dist/, API, авторизация, SSE, файлы
-│  ├─ updater.mjs           # проверка релизов GitHub API, установка архива релиза, откат
+│  ├─ updater.mjs           # проверка релизов GitHub API, установка архива релиза, откат (встроенный npm)
 │  ├─ package-release.mjs   # универсальные архивы release/ (tar.gz + zip) без Node.js
-│  ├─ package-portable.mjs  # автономные архивы release/ для Windows/Linux со встроенным Node.js + npm
-│  └─ release-files.mjs     # общий список файлов и проверки для упаковки релиза
+│  ├─ package-portable.mjs  # автономные архивы Windows/Linux (Node.js + npm + NSSM в Windows)
+│  ├─ release-files.mjs     # общий список файлов и проверки для упаковки релиза
+│  └─ windows/              # install-service.cmd/.ps1, uninstall-service.cmd/.ps1 (служба Windows через NSSM)
 ├─ tests/time.test.mjs      # node:test
 ├─ AGENTS.md                # инструкции для ИИ-агентов и разработчиков
 ├─ CHANGELOG.md
@@ -313,7 +355,7 @@ $env:ADMIN_PASSWORD='мой-пароль'; npm start
 
 ## Технические детали
 
-- Сборка: `esbuild` (React 19 + JSX → `dist/app.js` и `dist/monitor.js`, IIFE, без внешних импортов). `npm run package` собирает универсальные `release/exam-blank-timer-v<версия>.tar.gz` и `.zip` (нужен системный `tar`; для zip — `bsdtar` в Windows, `zip`/`python3` в Linux/macOS). `npm run package:portable` дополнительно скачивает актуальный Node.js 22 LTS с nodejs.org (с проверкой SHA-256) и собирает автономные архивы `...-windows-x64.zip` (Node.js + npm + `start.cmd`) и `...-linux-x64.tar.gz` (Node.js + npm + `start.sh`).
+- Сборка: `esbuild` (React 19 + JSX → `dist/app.js` и `dist/monitor.js`, IIFE, без внешних импортов). `npm run package` собирает универсальные `release/exam-blank-timer-v<версия>.tar.gz` и `.zip` (нужен системный `tar`; для zip — `bsdtar` в Windows, `zip`/`python3` в Linux/macOS). `npm run package:portable` дополнительно скачивает актуальный Node.js 22 LTS с nodejs.org и NSSM 2.24 с nssm.cc (с проверкой SHA-256) и собирает автономные архивы `...-windows-x64.zip` (Node.js + npm + `start.cmd` + `install-service.cmd`/`uninstall-service.cmd` + NSSM в `service/nssm.exe`) и `...-linux-x64.tar.gz` (Node.js + npm + `start.sh`).
 - Сервер: чистый Node.js без зависимостей (`http`, `fs`, `crypto`), статика + JSON API + SSE, токены HMAC-SHA256, ограничение попыток входа.
 - Service worker: cache-first для оболочки и встроенных бланков, `/api/*` не перехватывается; версия кэша вычисляется по содержимому при сборке.
 - Шрифты системные; внешние CDN не используются.

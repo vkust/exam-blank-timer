@@ -27,6 +27,14 @@ const releaseDir = path.join(root, 'release');
 const stageParent = path.join(releaseDir, '.portable-stage');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'exam-portable-node-'));
 const NODE_DIST_INDEX = 'https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt';
+const NSSM_URL = 'https://nssm.cc/release/nssm-2.24.zip';
+const NSSM_ZIP_SHA256 = '727d1e42275c605e0f04aba98095c38a8e1e46def453cdffce42869428aa6743';
+const WINDOWS_SERVICE_FILES = [
+  'install-service.cmd',
+  'install-service.ps1',
+  'uninstall-service.cmd',
+  'uninstall-service.ps1',
+];
 
 const run = (cmd, args, options = {}) => {
   const result = spawnSync(cmd, args, { stdio: 'inherit', ...options });
@@ -188,18 +196,24 @@ async function main() {
   const baseUrl = `https://nodejs.org/dist/${nodeVersion}/`;
   const winArchive = path.join(tmpDir, winName);
   const linuxArchive = path.join(tmpDir, linuxName);
-  console.log(`Скачивание Node.js ${nodeVersion} (Windows x64 + Linux x64)...`);
+  const nssmArchive = path.join(tmpDir, 'nssm-2.24.zip');
+  console.log(`Скачивание Node.js ${nodeVersion} (Windows x64 + Linux x64) и NSSM 2.24...`);
   await Promise.all([
     downloadFile(baseUrl + winName, winArchive, winHash),
     downloadFile(baseUrl + linuxName, linuxArchive, linuxHash),
+    downloadFile(NSSM_URL, nssmArchive, NSSM_ZIP_SHA256),
   ]);
 
   const winExtract = path.join(tmpDir, 'win');
   const linuxExtract = path.join(tmpDir, 'linux');
+  const nssmExtract = path.join(tmpDir, 'nssm');
   extractZip(winArchive, winExtract);
   extractTarGz(linuxArchive, linuxExtract);
+  extractZip(nssmArchive, nssmExtract);
   const winRoot = path.join(winExtract, `node-${nodeVersion}-win-x64`);
   const linuxRoot = path.join(linuxExtract, `node-${nodeVersion}-linux-x64`);
+  const nssmExeSrc = path.join(nssmExtract, 'nssm-2.24', 'win64', 'nssm.exe');
+  if (!fs.existsSync(nssmExeSrc)) throw new Error('В архиве NSSM не найден win64/nssm.exe');
 
   fs.rmSync(stageParent, { recursive: true, force: true });
   fs.mkdirSync(stageParent, { recursive: true });
@@ -210,6 +224,19 @@ async function main() {
   copyReleaseFiles(root, winStage);
   copyWindowsNode(winRoot, path.join(winStage, 'node'));
   fs.writeFileSync(path.join(winStage, 'start.cmd'), startCmd, 'utf8');
+
+  // Установщик службы Windows: NSSM + скрипты установки/удаления в корне архива.
+  const serviceDir = path.join(winStage, 'service');
+  fs.mkdirSync(serviceDir, { recursive: true });
+  fs.copyFileSync(nssmExeSrc, path.join(serviceDir, 'nssm.exe'));
+  const nssmReadme = path.join(nssmExtract, 'nssm-2.24', 'README.txt');
+  if (fs.existsSync(nssmReadme)) fs.copyFileSync(nssmReadme, path.join(serviceDir, 'NSSM-README.txt'));
+  for (const name of WINDOWS_SERVICE_FILES) {
+    const from = path.join(root, 'scripts', 'windows', name);
+    if (!fs.existsSync(from)) throw new Error(`Не найден скрипт службы: scripts/windows/${name}`);
+    fs.copyFileSync(from, path.join(winStage, name));
+  }
+
   const winZipPath = path.join(releaseDir, `${winFolder}.zip`);
   createZip(winStage, winZipPath);
 
@@ -223,7 +250,7 @@ async function main() {
   const linuxTarPath = path.join(releaseDir, `${linuxFolder}.tar.gz`);
   run('tar', ['-czf', linuxTarPath, '-C', stageParent, linuxFolder]);
 
-  console.log(`Автономные архивы релиза v${version} (Node.js ${nodeVersion} внутри):`);
+  console.log(`Автономные архивы релиза v${version} (Node.js ${nodeVersion} внутри, в Windows-архиве — установщик службы NSSM):`);
   printSize(`release/${winFolder}.zip`, winZipPath);
   printSize(`release/${linuxFolder}.tar.gz`, linuxTarPath);
 }

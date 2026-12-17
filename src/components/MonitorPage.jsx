@@ -7,6 +7,7 @@ import { formatDuration, formatTimeFromMinutes, getExamStatus } from '../utils/t
 import {
   IconMonitor, IconLogout, IconLock, IconAlert, IconClock,
   IconPen, IconSearch, IconClose, IconCards, IconList, IconCompact,
+  IconChevronDown, IconCheck,
 } from './Icons.jsx';
 
 const STATUS_LABELS = {
@@ -30,11 +31,12 @@ const VIEW_OPTIONS = [
 ];
 
 const SORT_OPTIONS = [
-  { id: 'online', label: 'В сети, затем по имени' },
-  { id: 'name', label: 'По имени компьютера' },
-  { id: 'blank', label: 'По названию бланка' },
-  { id: 'timer', label: 'По статусу таймера' },
-  { id: 'recent', label: 'По последней активности' },
+  { id: 'online', label: 'В сети, затем по имени', title: 'Сначала компьютеры в сети, затем по имени' },
+  { id: 'name', label: 'По имени компьютера', title: 'По алфавиту имени компьютера' },
+  { id: 'blank', label: 'По названию бланка', title: 'По названию открытого бланка' },
+  { id: 'timer', label: 'По статусу таймера', title: 'Идут экзамены → ожидают начала → завершены → без таймера' },
+  { id: 'remaining', label: 'По оставшемуся времени', title: 'Сначала меньше оставшегося времени у активных таймеров' },
+  { id: 'recent', label: 'По последней активности', title: 'Сначала недавно выходившие на связь' },
 ];
 
 const FILTER_OPTIONS = [
@@ -382,6 +384,143 @@ function ClientMiniCard({ client, token, onAuthError }) {
   );
 }
 
+/** Кастомный доступный выпадающий список сортировки: стабильное меню без нативных скачков. */
+function SortDropdown({ value, options, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const rootRef = useRef(null);
+  const buttonRef = useRef(null);
+  const menuRef = useRef(null);
+  const selectedIndex = Math.max(0, options.findIndex((option) => option.id === value));
+  const selected = options[selectedIndex] || options[0];
+  const listId = 'monitor-sort-listbox';
+
+  const closeMenu = useCallback((focusButton = false) => {
+    setOpen(false);
+    setActiveIndex(-1);
+    if (focusButton) buttonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDocDown = (event) => {
+      if (!rootRef.current) return;
+      if (!rootRef.current.contains(event.target)) {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('touchstart', onDocDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('touchstart', onDocDown);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const activeEl = menuRef.current?.querySelector('.monitor-sort-option.is-selected');
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+    return undefined;
+  }, [open]);
+
+  const openMenu = () => {
+    setActiveIndex(selectedIndex);
+    setOpen(true);
+  };
+
+  const chooseOption = (option) => {
+    if (option.id !== value) onChange(option.id);
+    setOpen(false);
+    setActiveIndex(-1);
+    buttonRef.current?.focus();
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!open) {
+        openMenu();
+      } else {
+        setActiveIndex((current) => Math.min(options.length - 1, (current < 0 ? selectedIndex : current) + 1));
+      }
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) {
+        openMenu();
+      } else {
+        setActiveIndex((current) => Math.max(0, (current < 0 ? selectedIndex : current) - 1));
+      }
+    } else if (event.key === 'Home' && open) {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === 'End' && open) {
+      event.preventDefault();
+      setActiveIndex(options.length - 1);
+    } else if ((event.key === 'Enter' || event.key === ' ') && open) {
+      event.preventDefault();
+      const option = options[activeIndex];
+      if (option) chooseOption(option);
+    } else if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      closeMenu(true);
+    } else if (event.key === 'Tab' && open) {
+      setOpen(false);
+      setActiveIndex(-1);
+    }
+  };
+
+  return (
+    <div className="monitor-sort-dropdown" ref={rootRef}>
+      <button
+        type="button"
+        ref={buttonRef}
+        className={`monitor-sort-button${open ? ' is-open' : ''}`}
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-label={`Сортировка компьютеров: ${selected.label}`}
+        aria-activedescendant={open && activeIndex >= 0 ? `monitor-sort-option-${options[activeIndex]?.id}` : undefined}
+        onClick={() => (open ? closeMenu(true) : openMenu())}
+        onKeyDown={handleKeyDown}
+      >
+        <span className="monitor-sort-value">{selected.label}</span>
+        <span className="monitor-sort-chevron" aria-hidden="true"><IconChevronDown size={16} /></span>
+      </button>
+      {open && (
+        <div className="monitor-sort-menu" id={listId} role="listbox" aria-label="Варианты сортировки" ref={menuRef}>
+          {options.map((option, index) => {
+            const isSelected = option.id === value;
+            const isActive = index === activeIndex;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                id={`monitor-sort-option-${option.id}`}
+                role="option"
+                aria-selected={isSelected}
+                tabIndex={-1}
+                title={option.title || option.label}
+                className={`monitor-sort-option${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
+                onMouseEnter={() => setActiveIndex(index)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => chooseOption(option)}
+              >
+                <span className="monitor-sort-option-text">{option.label}</span>
+                {isSelected && <IconCheck size={15} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function MonitorPage() {
   const [token, setToken] = useState(() => loadAdminToken());
   const [password, setPassword] = useState('');
@@ -548,6 +687,20 @@ export default function MonitorPage() {
         const orderDiff = (statusOrder[a.examStatus.status] ?? 9) - (statusOrder[b.examStatus.status] ?? 9);
         return orderDiff || (a.examStatus.rem - b.examStatus.rem) || nameCmp;
       }
+      if (sort === 'remaining') {
+        const groupOf = (status) => {
+          if (status === 'running' || status === 'waiting') return 0;
+          if (status === 'finished') return 1;
+          return 2;
+        };
+        const aGroup = groupOf(a.examStatus.status);
+        const bGroup = groupOf(b.examStatus.status);
+        if (aGroup !== bGroup) return aGroup - bGroup;
+        if (aGroup === 0) {
+          return (a.examStatus.rem - b.examStatus.rem) || nameCmp || onlineDiff;
+        }
+        return nameCmp || onlineDiff;
+      }
       if (sort === 'recent') {
         return (b.lastSeen - a.lastSeen) || onlineDiff || nameCmp;
       }
@@ -679,19 +832,10 @@ export default function MonitorPage() {
               )}
             </div>
 
-            <label className="monitor-sort">
+            <div className="monitor-sort">
               <span className="monitor-sort-label">Сортировка</span>
-              <select
-                className="monitor-select"
-                value={sort}
-                onChange={(e) => setSort(e.target.value)}
-                aria-label="Сортировка компьютеров"
-              >
-                {SORT_OPTIONS.map((option) => (
-                  <option key={option.id} value={option.id}>{option.label}</option>
-                ))}
-              </select>
-            </label>
+              <SortDropdown value={sort} options={SORT_OPTIONS} onChange={setSort} />
+            </div>
 
             <div className="monitor-view-switch" role="group" aria-label="Вид отображения">
               {VIEW_OPTIONS.map(({ id, label, title, Icon }) => (

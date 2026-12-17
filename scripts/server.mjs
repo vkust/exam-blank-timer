@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import {
   BUILTIN_SAMPLES, DEFAULT_PRESETS, DEFAULT_TIME_BOARD, LIMITS, TIME_BOARD_LIMITS,
@@ -18,6 +19,20 @@ const uploadsDir = path.join(dataDir, 'uploads');
 const stateFile = path.join(dataDir, 'state.json');
 const port = Number(process.env.PORT || 4173);
 const host = process.env.HOST || '0.0.0.0';
+
+function normalizeBasePath(raw) {
+  let value = String(raw || '').trim();
+  if (!value || value === '/') return '';
+  if (!value.startsWith('/')) value = `/${value}`;
+  value = value.replace(/\/+$/, '');
+  if (!/^\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/.test(value)) {
+    console.warn(`Некорректный BASE_PATH "${raw}", используется корень "/".`);
+    return '';
+  }
+  return value;
+}
+
+const basePath = normalizeBasePath(process.env.BASE_PATH);
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'exam-admin';
 if (!process.env.ADMIN_PASSWORD) {
@@ -420,11 +435,59 @@ setInterval(() => {
   }
 }, 60 * 1000).unref();
 
-function getClientIp(req) {
-  let ip = (req.socket && req.socket.remoteAddress) || '';
+function normalizeIp(raw) {
+  let ip = String(raw || '').trim();
+  if (!ip) return '';
+  if (ip.startsWith('[')) {
+    const end = ip.indexOf(']');
+    if (end !== -1) ip = ip.slice(1, end);
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(ip)) {
+    ip = ip.replace(/:\d+$/, '');
+  }
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
   if (ip === '::1') ip = '127.0.0.1';
-  return ip;
+  return isIP(ip) ? ip : '';
+}
+
+const trustProxy = (() => {
+  const raw = String(process.env.TRUST_PROXY ?? '').trim().toLowerCase();
+  if (!raw || raw === 'loopback' || raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes') {
+    return { mode: 'loopback' };
+  }
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return { mode: 'none' };
+  if (raw === 'all' || raw === 'any' || raw === '*') return { mode: 'all' };
+  const ips = new Set(
+    raw.split(',').map((part) => normalizeIp(part)).filter(Boolean),
+  );
+  return ips.size ? { mode: 'list', ips } : { mode: 'none' };
+})();
+
+function isTrustedProxy(ip) {
+  if (trustProxy.mode === 'none' || !ip) return false;
+  if (trustProxy.mode === 'loopback') return ip === '127.0.0.1';
+  if (trustProxy.mode === 'all') return true;
+  return trustProxy.ips.has(ip);
+}
+
+// Реальный IP клиента. За обратным прокси (IIS/ARR, nginx) берём адрес из
+// X-Forwarded-For (последний валидный — его дописывает ближайший прокси)
+// или X-Real-IP, но только если прямой сокет принадлежит доверенному прокси.
+function getClientIp(req) {
+  const direct = normalizeIp(req.socket && req.socket.remoteAddress) || 'unknown';
+  if (!isTrustedProxy(direct)) return direct;
+  const headers = req.headers || {};
+  const xff = headers['x-forwarded-for'];
+  if (xff) {
+    const raw = Array.isArray(xff) ? xff.join(',') : String(xff);
+    const parts = raw.split(',');
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const candidate = normalizeIp(parts[i]);
+      if (candidate) return candidate;
+    }
+  }
+  const realIp = normalizeIp(headers['x-real-ip']);
+  if (realIp) return realIp;
+  return direct;
 }
 
 function describeDevice(userAgent) {
@@ -720,7 +783,7 @@ async function handleApi(req, res, url) {
   }
 
   if (pathname === '/api/admin/login' && method === 'POST') {
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = getClientIp(req);
     if (!checkLoginRate(ip)) {
       sendJson(res, 429, { error: 'Слишком много попыток. Попробуйте через несколько минут.' });
       return;
@@ -966,6 +1029,22 @@ function serveStatic(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+  if (basePath) {
+    if (url.pathname === basePath) {
+      res.writeHead(302, {
+        Location: `${basePath}/${url.search || ''}`,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+    if (!url.pathname.startsWith(`${basePath}/`)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('404');
+      return;
+    }
+    url.pathname = url.pathname.slice(basePath.length) || '/';
+  }
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
     try {
       await handleApi(req, res, url);
@@ -985,7 +1064,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Сервер запущен: http://localhost:${port}/`);
+  console.log(`Сервер запущен: http://localhost:${port}${basePath}/`);
   console.log(`Данные: ${dataDir}`);
   if (!process.env.ADMIN_PASSWORD) {
     console.log('Пароль админ-панели: exam-admin (измените переменной окружения ADMIN_PASSWORD)');

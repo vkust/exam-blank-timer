@@ -2,12 +2,12 @@
 <#
     Установка приложения «Экзамен — бланки и таймер» как службы Windows.
     Использует встроенные Node.js/npm из архива и NSSM (service\nssm.exe).
-    По умолчанию: порт 89, путь /exam, служба ExamTimer, автозапуск, реальный IP клиента.
+    По умолчанию: порт 89, корень URL (/), служба ExamTimer, автозапуск, реальный IP клиента.
 #>
 [CmdletBinding()]
 param(
     [int]$Port = 89,
-    [string]$BasePath = '/exam',
+    [string]$BasePath = '/',
     [string]$ServiceName = 'ExamTimer',
     [string]$AdminPassword = '',
     [switch]$SkipFirewall
@@ -42,7 +42,7 @@ if ($BasePath -and $BasePath -ne '/') {
     if (-not $BasePath.StartsWith('/')) { $BasePath = "/$BasePath" }
     $BasePath = $BasePath.TrimEnd('/')
     if ($BasePath -notmatch '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$') {
-        throw "Некорректный BasePath: $BasePath (пример: /exam)"
+        throw "Некорректный BasePath: $BasePath (пример: /app)"
     }
 } else {
     $BasePath = ''

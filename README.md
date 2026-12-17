@@ -32,15 +32,15 @@ $env:ADMIN_PASSWORD='мой-пароль'; npm start
 
 ### Готовый архив со страницы релизов
 
-В каждом GitHub Release, кроме автоматических архивов исходников, приложены готовые к развёртыванию архивы **`exam-blank-timer-vX.Y.Z.zip`** и **`exam-blank-timer-vX.Y.Z.tar.gz`**. Внутри уже собранный `dist/` (основное приложение, страница мониторинга, service worker, PDF-воркер), исходники, скрипты, документация и `.env.example`; нет `node_modules`, `server-data`, `.git`, `.env`, `archive` и `release`.
+В каждом GitHub Release, кроме автоматических архивов исходников, приложены готовые к развёртыванию архивы:
 
-Чтобы развернуть сервер, достаточно распаковать архив и выполнить:
+- **Автономные архивы со встроенным Node.js 22 LTS и npm:**
+  - `exam-blank-timer-vX.Y.Z-windows-x64.zip` — для Windows x64, запуск `start.cmd`;
+  - `exam-blank-timer-vX.Y.Z-linux-x64.tar.gz` — для Linux x64, запуск `./start.sh`.
+  Внутри уже собранный `dist/`, исходники, скрипты, документация, `.env.example`, а также папка `node/` со встроенными Node.js и npm и стартовые скрипты. **На сервере не нужно устанавливать Node.js и npm и выполнять `npm install`:** достаточно распаковать архив и запустить `start.cmd` (Windows) или `./start.sh` (Linux). Сервер работает, пока запущен процесс (окно консоли/служба).
+- **Универсальные архивы без Node.js:** `exam-blank-timer-vX.Y.Z.zip` и `exam-blank-timer-vX.Y.Z.tar.gz` — те же файлы приложения и собранный `dist/`, но без встроенного Node.js; для запуска нужен установленный Node.js 22+ и команда `npm start`.
 
-```bash
-npm start
-```
-
-Нужен Node.js 22+; `npm install` для запуска не требуется (он понадобится только для пересборки клиента или обновления — сервер обновлений сам установит зависимости, если их нет).
+Во всех архивах нет `node_modules`, `server-data`, `.git`, `.env`, `archive` и `release`. Настройки и данные создаются рядом при первом запуске (в `server-data/`), пароль администратора задаётся в `.env` (скопируйте `.env.example`) или переменной `ADMIN_PASSWORD`.
 
 ## Обновления по релизам GitHub
 
@@ -57,7 +57,7 @@ npm start
    git tag v4.3.0
    git push origin v4.3.0
    ```
-   Workflow `.github/workflows/release.yml` прогонит тесты, соберёт проект, упакует готовые архивы (`npm run package`) и создаст GitHub Release `v4.3.0` с исходниками GitHub и архивами `exam-blank-timer-v4.3.0.tar.gz` / `.zip`.
+   Workflow `.github/workflows/release.yml` прогонит тесты, соберёт проект, упакует универсальные архивы (`npm run package`) и автономные архивы со встроенным Node.js (`npm run package:portable`), проверит запуск Linux-архива и создаст GitHub Release `v4.3.0` с исходниками GitHub и всеми четырьмя архивами: `...-windows-x64.zip`, `...-linux-x64.tar.gz`, `exam-blank-timer-v4.3.0.zip` и `.tar.gz`.
 
 ### Как обновить сервер
 
@@ -80,6 +80,11 @@ npm start
 - репозиторий для проверки берётся из `repository` в `package.json` (сейчас `vkust/exam-blank-timer`); можно переопределить переменной `UPDATE_REPO=owner/repo`;
 - для приватного репозитория или увеличения лимита GitHub API задайте `GITHUB_TOKEN` (или `GH_TOKEN`);
 - после `git push` в `main` без создания релиза сервер обновление не увидит.
+
+## Что нового в версии 4.10.0
+
+- **Автономные архивы для развёртывания в один шаг.** В релизах появились `exam-blank-timer-vX.Y.Z-windows-x64.zip` и `exam-blank-timer-vX.Y.Z-linux-x64.tar.gz` со встроенным Node.js 22 LTS и npm. На сервере достаточно распаковать архив и запустить `start.cmd` (Windows) или `./start.sh` (Linux) — устанавливать Node.js/npm и выполнять `npm install` не нужно. Внутри уже собранный `dist/` и все файлы приложения; универсальные архивы без Node.js также остаются.
+- Сборка автономных архивов — `npm run package:portable` (`scripts/package-portable.mjs`, Node.js скачивается с nodejs.org с проверкой SHA-256); workflow релиза собирает все архивы и дымовым тестом проверяет запуск Linux-архива.
 
 ## Что нового в версии 4.9.0
 
@@ -241,7 +246,9 @@ npm start
 │  ├─ start.mjs             # супервизор: запускает server.mjs и перезапускает после обновления
 │  ├─ server.mjs            # Node-сервер: статика dist/, API, авторизация, SSE, файлы
 │  ├─ updater.mjs           # проверка релизов GitHub API, установка архива релиза, откат
-│  └─ package-release.mjs   # упаковка готовых к развёртыванию архивов release/ (tar.gz + zip)
+│  ├─ package-release.mjs   # универсальные архивы release/ (tar.gz + zip) без Node.js
+│  ├─ package-portable.mjs  # автономные архивы release/ для Windows/Linux со встроенным Node.js + npm
+│  └─ release-files.mjs     # общий список файлов и проверки для упаковки релиза
 ├─ tests/time.test.mjs      # node:test
 ├─ AGENTS.md                # инструкции для ИИ-агентов и разработчиков
 ├─ CHANGELOG.md
@@ -262,7 +269,7 @@ npm start
 
 ## Технические детали
 
-- Сборка: `esbuild` (React 19 + JSX → `dist/app.js` и `dist/monitor.js`, IIFE, без внешних импортов). `npm run package` собирает `release/exam-blank-timer-v<версия>.tar.gz` и `.zip` (нужен системный `tar`; для zip — `bsdtar` в Windows, `zip`/`python3` в Linux/macOS).
+- Сборка: `esbuild` (React 19 + JSX → `dist/app.js` и `dist/monitor.js`, IIFE, без внешних импортов). `npm run package` собирает универсальные `release/exam-blank-timer-v<версия>.tar.gz` и `.zip` (нужен системный `tar`; для zip — `bsdtar` в Windows, `zip`/`python3` в Linux/macOS). `npm run package:portable` дополнительно скачивает актуальный Node.js 22 LTS с nodejs.org (с проверкой SHA-256) и собирает автономные архивы `...-windows-x64.zip` (Node.js + npm + `start.cmd`) и `...-linux-x64.tar.gz` (Node.js + npm + `start.sh`).
 - Сервер: чистый Node.js без зависимостей (`http`, `fs`, `crypto`), статика + JSON API + SSE, токены HMAC-SHA256, ограничение попыток входа.
 - Service worker: cache-first для оболочки и встроенных бланков, `/api/*` не перехватывается; версия кэша вычисляется по содержимому при сборке.
 - Шрифты системные; внешние CDN не используются.

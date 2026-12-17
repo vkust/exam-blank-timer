@@ -22,6 +22,34 @@ jobs:
       - run: npm run build
       - name: Build deployment archives
         run: npm run package
+      - name: Build self-contained archives (bundled Node.js)
+        run: npm run package:portable
+      - name: Smoke test Linux portable archive
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          tar -xzf release/exam-blank-timer-*-linux-x64.tar.gz -C "$tmp"
+          app="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+          (
+            cd "$app"
+            PORT=4391 DATA_DIR="$tmp/data" ./start.sh >"$tmp/server.log" 2>&1 &
+            echo $! >"$tmp/pid"
+          )
+          ready=0
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:4391/api/state >/dev/null 2>&1; then ready=1; break; fi
+            sleep 0.25
+          done
+          if [ "$ready" != "1" ]; then
+            cat "$tmp/server.log"
+            kill "$(cat "$tmp/pid")" 2>/dev/null || true
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:4391/api/state | grep -q '"presets"'
+          test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:4391/monitor.html)" = "200"
+          kill "$(cat "$tmp/pid")" 2>/dev/null || true
+          sleep 1
+          rm -rf "$tmp"
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -24,7 +24,8 @@ npm run build      # сборка клиента в dist/ + генерация d
 npm start          # супервизор + сервер: http://localhost:4173/
 npm run dev        # build + start
 npm test           # юнит-тесты (time.js)
-npm run package    # после build: готовые архивы release/exam-blank-timer-v<версия>.tar.gz и .zip
+npm run package    # после build: универсальные архивы release/exam-blank-timer-v<версия>.tar.gz и .zip
+npm run package:portable # после build: автономные архивы Windows/Linux со встроенным Node.js 22 + npm
 ```
 
 Переменные окружения (см. `.env.example`, `.env` подхватывается через `node --env-file-if-exists=.env`):
@@ -79,10 +80,12 @@ scripts/
   start.mjs                   # супервизор для npm start: перезапускает server.mjs после обновления (exit code 75)
   server.mjs                  # HTTP-сервер, API, auth, SSE, раздача статики и uploads, заметки мониторинга
   updater.mjs                 # UpdateManager: проверка релизов GitHub API, установка архива релиза, откат
-  package-release.mjs         # упаковка готовых к развёртыванию архивов release/ (tar.gz + zip)
+  package-release.mjs         # универсальные архивы release/exam-blank-timer-v<версия>.{tar.gz,zip}
+  package-portable.mjs        # автономные архивы release/...-windows-x64.zip и ...-linux-x64.tar.gz (Node.js + npm внутри)
+  release-files.mjs           # общий список RELEASE_INCLUDE, REQUIRED_BUILD_FILES, копирование и проверки
 tests/time.test.mjs
 .github/workflows/ci.yml      # CI на push/PR: npm ci, npm test, npm run build
-.github/workflows/release.yml # на тег v*: тесты, сборка, npm run package, GitHub Release с tar.gz/zip
+.github/workflows/release.yml # на тег v*: тесты, сборка, package, package:portable, smoke-тест Linux-архива, GitHub Release с 4 архивами
 ```
 
 ## Модель данных (важно!)
@@ -190,15 +193,25 @@ tests/time.test.mjs
 
 Релиз:
 1. Поднять версию в `package.json` (например `4.2.0`), обновить `CHANGELOG.md`, закоммитить и запушить в `main`.
-2. Поставить тег и запушить его: `git tag v4.2.0 && git push origin v4.2.0`. Workflow `.github/workflows/release.yml` прогонит тесты/сборку, выполнит `npm run package` и создаст GitHub Release `v4.2.0`: GitHub прикладывает исходники (tarball/zip), а workflow — готовые к развёртыванию архивы `release/exam-blank-timer-v4.2.0.tar.gz` и `.zip` через `gh release create ... release/exam-blank-timer-*.tar.gz release/exam-blank-timer-*.zip`.
+2. Поставить тег и запушить его: `git tag v4.2.0 && git push origin v4.2.0`. Workflow `.github/workflows/release.yml` прогонит тесты/сборку, выполнит `npm run package`, затем `npm run package:portable`, дымовым тестом запустит Linux-портативный архив и создаст GitHub Release `v4.2.0`: GitHub прикладывает исходники (tarball/zip), а workflow — четыре архива через `gh release create ... release/exam-blank-timer-*.tar.gz release/exam-blank-timer-*.zip`: универсальные `exam-blank-timer-v4.2.0.tar.gz`/`.zip` и автономные `exam-blank-timer-v4.2.0-windows-x64.zip`/`exam-blank-timer-v4.2.0-linux-x64.tar.gz`.
 3. Сервер в админке → «Обновления» → «Проверить обновления» → «Обновить сейчас». Штатный самообновлятор по-прежнему скачивает `latest.tarballUrl` (исходный архив релиза) и пересобирает клиент; готовые архивы нужны для ручного развёртывания.
 
+`scripts/release-files.mjs` (общий модуль упаковки):
+- `RELEASE_INCLUDE`: `dist/`, `public/`, `src/`, `scripts/`, `tests/`, `package.json`, `package-lock.json`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.env.example`, `.gitignore`; `REQUIRED_BUILD_FILES`: `dist/index.html`, `monitor.html`, `app.js`, `monitor.js`, `sw.js`, `pdf.worker.min.mjs`;
+- `ensureReleaseInputs(root)` проверяет наличие сборки и файлов, `copyReleaseFiles(root, destDir)` копирует их в staging; в архивы не попадают `node_modules`, `server-data`, `.git`, `.env`, `archive`, `release`.
+
 `scripts/package-release.mjs` (`npm run package`, запускать после `npm run build`):
-- читает версию из `package.json`, создаёт staging-папку `exam-blank-timer-v<версия>` и копирует в неё `dist/`, `public/`, `src/`, `scripts/`, `tests/`, `package.json`, `package-lock.json`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.env.example`, `.gitignore`;
-- проверяет наличие обязательных файлов сборки (`dist/index.html`, `monitor.html`, `app.js`, `monitor.js`, `sw.js`, `pdf.worker.min.mjs`), иначе просит выполнить `npm run build`;
-- не включает `node_modules`, `server-data`, `.git`, `.env`, `archive`, `release`;
-- упаковывает `release/exam-blank-timer-v<версия>.tar.gz` системным `tar` и `.zip` (`bsdtar -a` в Windows, `zip` или `python3 -m zipfile` в Unix), затем удаляет staging; папка `release/` в `.gitignore`;
-- архив готов к запуску без `node_modules`: распаковать и `npm start` (Node.js 22+); `npm install` нужен только для пересборки/обновления.
+- читает версию из `package.json`, создаёт staging-папку `exam-blank-timer-v<версия>` и копирует файлы через `release-files.mjs`;
+- упаковывает универсальные `release/exam-blank-timer-v<версия>.tar.gz` (системный `tar`) и `.zip` (`bsdtar -a` в Windows, `zip` или `python3 -m zipfile` в Unix), затем удаляет staging; папка `release/` в `.gitignore`;
+- универсальный архив готов к запуску без `node_modules`: распаковать и `npm start` (нужен установленный Node.js 22+); `npm install` нужен только для пересборки/обновления.
+
+`scripts/package-portable.mjs` (`npm run package:portable`, запускать после `npm run build`):
+- запрашивает `https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt`, находит актуальный Node.js 22 LTS (`node-v22.x.y-win-x64.zip` и `node-v22.x.y-linux-x64.tar.gz`), скачивает оба дистрибутива с проверкой SHA-256 во временную папку;
+- собирает `release/exam-blank-timer-v<версия>-windows-x64.zip` (папка `exam-blank-timer-v<версия>-windows-x64`): файлы приложения + `node/node.exe`, `npm.cmd`, `npx.cmd`, `node_modules/npm`, `LICENSE` + `start.cmd` (CRLF; `chcp 65001`, добавляет `%~dp0node` в `PATH`, запускает `node\node.exe --env-file-if-exists=.env scripts\start.mjs`, при ошибке `pause`); архив создаётся `bsdtar -a` в Windows, `zip`/`python3 -m zipfile` в Unix;
+- собирает `release/exam-blank-timer-v<версия>-linux-x64.tar.gz` (папка `...-linux-x64`): файлы приложения + `node/bin/node` (0755), `node/lib/node_modules/npm`, `node/LICENSE`, обёртки `node/bin/npm` и `node/bin/npx` (sh-скрипты, вызывающие соседний `node`), `start.sh` (LF, 0755; `PATH="$PWD/node/bin:$PATH"` и `exec ./node/bin/node --env-file-if-exists=.env scripts/start.mjs`); архив — `tar -czf`;
+- в Windows при распаковке linux-дистрибутива `bsdtar` не создаёт симлинки `bin/npm|npx|corepack`, поэтому они исключаются (`--exclude`) — они не нужны, обёртки создаются заново; на Linux архив распаковывается целиком;
+- автономные архивы не содержат `node_modules`: после распаковки сервер работает сразу через `start.cmd`/`start.sh` без установленного Node.js/npm; при обновлении через админку (`updater.mjs`) `node/`, `start.cmd`, `start.sh` остаются на месте (в исходном релизе их нет, апдейтер их не удаляет), а `npm install`/`npm run build` используют встроенный npm из `PATH`, добавленного лаунчером (нужна сеть для npm);
+- workflow релиза после упаковки делает smoke-тест: распаковывает Linux-портативный архив, запускает `./start.sh` на порту 4391 с временным `DATA_DIR`, проверяет `/api/state` и `/monitor.html` (200), затем завершает процесс.
 
 `scripts/updater.mjs`:
 - `check()`: `getRepoSlug` (env `UPDATE_REPO` → `repository` из `package.json` → `vkust/exam-blank-timer`), `fetchLatestRelease` через GitHub API (заголовки с `User-Agent`, опционально `Authorization` из `GITHUB_TOKEN`/`GH_TOKEN`), `getCurrentInfo` (версия из `package.json`, установленный тег из `installed-release.json` или выведенный `v<version>`, опционально git-ветка/коммит/`dirty`). `updateAvailable = installedTag !== latest.tag && compareVersions(current.version, latest.version) <= 0`; `ahead = current.version > latest.version`.
@@ -229,7 +242,7 @@ tests/time.test.mjs
 8. **Service worker:** `scripts/build.mjs` исключает из кэширования пути `/api/` и `sw.js`; при добавлении новых API-путей сохраняйте это правило.
 9. **Файлы, которые нельзя удалять автоматически:** `server-data/` (настройки и загруженные бланки пользователей), `.env`.
 10. **Документация:** изменения API, хранилищ, команд, релизов или процесса обновления отражайте в `README.md` и `AGENTS.md`. Других файлов инструкций для агентов не создавать.
-11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`; в GitHub Release обязательно прикладывать готовые к развёртыванию архивы `exam-blank-timer-v<версия>.tar.gz` и `.zip` (workflow делает это через `npm run package`), не коммитить `release/`.
+11. **Релизы:** версия в `package.json` = тег без `v` (например `4.4.0` ↔ `v4.4.0`); после изменений, ломающих совместимость API, поднимать minor-версию; перед тегом обновлять `CHANGELOG.md`; в GitHub Release обязательно прикладывать готовые к развёртыванию архивы `exam-blank-timer-v<версия>.tar.gz` и `.zip` (`npm run package`), а также автономные `exam-blank-timer-v<версия>-windows-x64.zip` и `exam-blank-timer-v<версия>-linux-x64.tar.gz` со встроенным Node.js 22 LTS и npm (`npm run package:portable`, workflow делает оба шага + smoke-тест Linux-архива); не коммитить `release/`.
 12. **PDF и редактор бланков:** не удалять копирование воркера в `scripts/build.mjs`; `pdf.worker.min.mjs` должен быть в `dist/` и precache; новые места показа образцов должны использовать `SampleThumbnail`/`isPdfSample`; серверная валидация `builtinEdits`/`customEdits` обязательна; встроенные и загруженные бланки в админке должны оставаться с одинаковым набором действий (название, кадр/масштаб, удаление); не переименовывать `SampleEditorModal.jsx` обратно в `BuiltinEditorModal.jsx`.
 13. **Локальный режим обычного пользователя:** кнопки «Загрузить файл с устройства» и «Кадрировать» на основной странице не должны требовать вход в админ-панель — без админ-сессии они работают только локально (IndexedDB + `exam.v4.localEdits`) и не обращаются к серверным эндпоинтам; не возвращать раздел «Мои файлы» на экран выбора (`SamplePicker` — один раздел «Бланк»).
 14. **Мониторинг компьютеров:** данные heartbeat хранятся только в памяти (`monitorClients`), не пишутся в `state.json`/`uploads/` и не рассылаются через SSE; `POST /api/client/heartbeat` — публичный с валидацией (включая `name`: нормализация, лимит 40, fallback на `defaultComputerName(clientId)`), `GET /api/admin/clients` и `PUT /api/admin/clients/:clientId/note` — только через `requireAdmin`; заметки карточек сохраняются в `monitor-notes.json` (до 200 символов, нормализация, пустая удаляет запись, без SSE); на карточке имя компьютера — акцентное, браузер/ОС и IP — вторичные и приглушённые, поле заметки `.monitor-note-field` не должно перезаписываться опросом во время ввода; при сборке должен получаться `dist/monitor.js` и `dist/monitor.html`; не убирать ссылку «Мониторинг» из `AdminPanel.jsx`.
